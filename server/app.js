@@ -3454,6 +3454,144 @@ app.post('/api/customers/:id/payment', authenticateToken, async (req, res) => {
   }
 });
 
+// Record payment directly against a specific pending/partial invoice (updates invoice & linked customer balance)
+app.post('/api/invoices/:id/payment', authenticateToken, async (req, res) => {
+  try {
+    const db = await getDb();
+    const invId = parseInt(req.params.id, 10);
+    const { amount, payment_method, reference_note } = req.body || {};
+    const payAmt = parseFloat(amount);
+    if (isNaN(payAmt) || payAmt <= 0) {
+      return res.status(400).json({ error: 'Valid payment amount greater than 0 is required.' });
+    }
+
+    const updatedInvoice = await db.transaction(async (tx) => {
+      const invRes = await tx.query('SELECT * FROM invoices WHERE id = $1', [invId]);
+      if (invRes.rows.length === 0) {
+        throw new Error('Invoice not found.');
+      }
+      const inv = invRes.rows[0];
+      const currentDue = Number(inv.balance_due || 0);
+      if (currentDue <= 0) {
+        throw new Error('This invoice is already fully paid.');
+      }
+
+      const appliedAmt = Math.min(currentDue, +payAmt.toFixed(2));
+      const newPaid = +(Number(inv.amount_paid || 0) + appliedAmt).toFixed(2);
+      const newDue = Math.max(0, +(Number(inv.grand_total) - newPaid).toFixed(2));
+      const newStatus = newDue <= 0 ? 'Paid' : 'Partial';
+
+      const updInvRes = await tx.query(
+        'UPDATE invoices SET amount_paid = $1, balance_due = $2, payment_status = $3 WHERE id = $4 RETURNING *',
+        [newPaid, newDue, newStatus, inv.id]
+      );
+      const savedInv = updInvRes.rows[0];
+
+      // Resolve linked customer if any and update their balance + customer_payments log
+      let resolvedCustomerId = inv.customer_id ? Number(inv.customer_id) : null;
+      if (!resolvedCustomerId && inv.customer_phone) {
+        const custByPhone = await tx.query(
+          'SELECT id FROM customers WHERE phone = $1 LIMIT 1',
+          [inv.customer_phone.trim()]
+        );
+        if (custByPhone.rows.length > 0) {
+          resolvedCustomerId = custByPhone.rows[0].id;
+        }
+      }
+
+      if (resolvedCustomerId) {
+        const custRes = await tx.query('SELECT * FROM customers WHERE id = $1', [
+          resolvedCustomerId,
+        ]);
+        if (custRes.rows.length > 0) {
+          const cust = custRes.rows[0];
+          const newCustBalance = Math.max(0, +(Number(cust.balance || 0) - appliedAmt).toFixed(2));
+          await tx.query(
+            'UPDATE customers SET balance = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+            [newCustBalance, resolvedCustomerId]
+          );
+          await tx.query(
+            `INSERT INTO customer_payments (customer_id, invoice_id, amount, payment_method, reference_note)
+             VALUES ($1,$2,$3,$4,$5)`,
+            [
+              resolvedCustomerId,
+              inv.id,
+              appliedAmt,
+              payment_method || 'Cash',
+              reference_note || `Payment against Invoice ${inv.invoice_number}`,
+            ]
+          );
+        }
+      }
+
+      await tx.query(
+        `INSERT INTO audit_logs (action_type, entity_type, entity_id, description, performed_by)
+         VALUES ('INVOICE_PAYMENT', 'INVOICE', $1, $2, $3)`,
+        [
+          inv.invoice_number,
+          `Received ₹${appliedAmt} (${payment_method || 'Cash'}) for Invoice ${inv.invoice_number} (${inv.customer_name}). Remaining Due: ₹${newDue} (${newStatus})`,
+          req.user.fullName || req.user.username,
+        ]
+      );
+
+      const itemsRes = await tx.query(
+        'SELECT * FROM invoice_items WHERE invoice_id = $1 ORDER BY id ASC',
+        [inv.id]
+      );
+      savedInv.items = itemsRes.rows;
+      return savedInv;
+    });
+
+    res.json(updatedInvoice);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Get Pending Bills, Outstanding Customer Balances & Payment Settlement History Summary
+app.get('/api/payments/pending-summary', authenticateToken, async (req, res) => {
+  try {
+    const db = await getDb();
+    const [pendingInvRes, custRes, paymentsRes] = await Promise.all([
+      db.query('SELECT * FROM invoices WHERE balance_due > 0 ORDER BY created_at DESC'),
+      db.query('SELECT * FROM customers WHERE balance > 0 ORDER BY balance DESC'),
+      db.query(
+        `SELECT cp.*, c.name AS customer_name, c.phone AS customer_phone, i.invoice_number
+         FROM customer_payments cp
+         LEFT JOIN customers c ON c.id = cp.customer_id
+         LEFT JOIN invoices i ON i.id = cp.invoice_id
+         ORDER BY cp.created_at DESC
+         LIMIT 50`
+      ),
+    ]);
+
+    const pendingInvoices = pendingInvRes.rows;
+    if (pendingInvoices.length > 0) {
+      const invIds = pendingInvoices.map((inv) => Number(inv.id));
+      const itemsRes = await db.query(
+        'SELECT * FROM invoice_items WHERE invoice_id = ANY($1::int[]) ORDER BY id ASC',
+        [invIds]
+      );
+      const itemsByInvoice = {};
+      for (const item of itemsRes.rows) {
+        if (!itemsByInvoice[item.invoice_id]) itemsByInvoice[item.invoice_id] = [];
+        itemsByInvoice[item.invoice_id].push(item);
+      }
+      for (const inv of pendingInvoices) {
+        inv.items = itemsByInvoice[inv.id] || [];
+      }
+    }
+
+    res.json({
+      pendingInvoices,
+      customersWithDues: custRes.rows,
+      recentPayments: paymentsRes.rows,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ==========================================
 // 8. INVENTORY MOVEMENTS & AUDIT LOGS
 // ==========================================

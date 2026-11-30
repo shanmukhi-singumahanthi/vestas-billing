@@ -12,11 +12,17 @@ import {
   Layers,
   CheckCircle2,
   X,
+  IndianRupee,
+  Bell,
+  MessageSquare,
+  Phone,
+  Copy,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
 import {
   formatCurrency,
   formatDateTime,
+  formatDateShort,
   downloadInvoicePDF,
   exportToExcel,
   exportReportPDF,
@@ -69,6 +75,17 @@ export default function InvoicesView({ settings = {}, onViewInvoice }) {
     notes: '',
   });
   const [savingEdit, setSavingEdit] = useState(false);
+
+  // Invoice Payment Settlement & Payment Reminder Modals
+  const [payingInvoice, setPayingInvoice] = useState(null);
+  const [payAmount, setPayAmount] = useState('');
+  const [payMethod, setPayMethod] = useState('Cash');
+  const [payNote, setPayNote] = useState('');
+  const [recordingPay, setRecordingPay] = useState(false);
+  const [remindingInvoice, setRemindingInvoice] = useState(null);
+  const [reminderPhone, setReminderPhone] = useState('');
+  const [reminderText, setReminderText] = useState('');
+  const [feedback, setFeedback] = useState(null);
 
   const loadInvoices = async () => {
     setLoading(true);
@@ -185,7 +202,13 @@ export default function InvoicesView({ settings = {}, onViewInvoice }) {
     const thisYearStart = new Date(now.getFullYear(), 0, 1);
 
     return invoices.filter((inv) => {
-      if (statusFilter !== 'All' && inv.payment_status !== statusFilter) return false;
+      if (statusFilter === 'PendingDue' && Number(inv.balance_due || 0) <= 0) return false;
+      if (
+        statusFilter !== 'All' &&
+        statusFilter !== 'PendingDue' &&
+        inv.payment_status !== statusFilter
+      )
+        return false;
       if (methodFilter !== 'All' && inv.payment_method !== methodFilter) return false;
 
       const dt = new Date(inv.created_at);
@@ -250,6 +273,60 @@ export default function InvoicesView({ settings = {}, onViewInvoice }) {
     () => filteredInvoices.reduce((s, i) => s + Number(i.tax_amount || 0), 0),
     [filteredInvoices]
   );
+
+  const totalPendingDue = useMemo(
+    () => filteredInvoices.reduce((s, i) => s + Number(i.balance_due || 0), 0),
+    [filteredInvoices]
+  );
+
+  const allPendingCount = useMemo(
+    () => invoices.filter((i) => Number(i.balance_due || 0) > 0).length,
+    [invoices]
+  );
+
+  const openPayInvoiceModal = (inv) => {
+    setPayingInvoice(inv);
+    setPayAmount(String(inv.balance_due || ''));
+    setPayMethod('Cash');
+    setPayNote(`Balance payment for Invoice ${inv.invoice_number}`);
+  };
+
+  const handleRecordInvoicePayment = async (e) => {
+    e.preventDefault();
+    if (!payingInvoice) return;
+    setRecordingPay(true);
+    setFeedback(null);
+    try {
+      await apiRequest(`/api/invoices/${payingInvoice.id}/payment`, {
+        method: 'POST',
+        body: JSON.stringify({
+          amount: parseFloat(payAmount),
+          payment_method: payMethod,
+          reference_note: payNote,
+        }),
+      });
+      setFeedback({
+        type: 'success',
+        text: `Recorded payment of ${formatCurrency(payAmount, symbol)} for Invoice ${payingInvoice.invoice_number}.`,
+      });
+      setPayingInvoice(null);
+      await loadInvoices();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setRecordingPay(false);
+    }
+  };
+
+  const openRemindInvoiceModal = (inv) => {
+    const bizName = settings?.business_name || 'Vestas Pharmaceuticals';
+    const bizPhone = settings?.phone || '9603033345';
+    setRemindingInvoice(inv);
+    setReminderPhone(inv.customer_phone || '');
+    setReminderText(
+      `Dear ${inv.customer_name || 'Customer'},\n\nGreetings from *${bizName}*.\nThis is a friendly payment reminder regarding Invoice *${inv.invoice_number}* dated ${formatDateShort(inv.created_at)} (Bill Total: ${formatCurrency(inv.grand_total, symbol)}).\n\n*Pending Balance Due: ${formatCurrency(inv.balance_due, symbol)}*\n\nKindly arrange the payment at your earliest convenience. Thank you!\n*${bizName}*\nContact: ${bizPhone}`
+    );
+  };
 
   // Grouped Summaries: Day-wise, Month-wise, Year-wise
   const dailyGroups = useMemo(() => {
@@ -462,6 +539,21 @@ export default function InvoicesView({ settings = {}, onViewInvoice }) {
             Filtered Total: {formatCurrency(totalAmount, symbol)} (GST:{' '}
             {formatCurrency(totalTax, symbol)})
           </div>
+          {totalPendingDue > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                setStatusFilter((prev) => (prev === 'PendingDue' ? 'All' : 'PendingDue'))
+              }
+              className={`px-3.5 py-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                statusFilter === 'PendingDue'
+                  ? 'bg-red-600 text-white border-red-600'
+                  : 'bg-red-50 border-red-200 text-red-700 hover:bg-red-100'
+              }`}
+            >
+              Pending Due: {formatCurrency(totalPendingDue, symbol)} ({allPendingCount} Bills)
+            </button>
+          )}
           <button
             type="button"
             onClick={handleExportExcel}
@@ -480,6 +572,25 @@ export default function InvoicesView({ settings = {}, onViewInvoice }) {
           </button>
         </div>
       </div>
+
+      {feedback && (
+        <div
+          className={`p-3.5 rounded-xl border flex items-center justify-between text-xs font-medium ${
+            feedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border-red-200 text-red-800'
+          }`}
+        >
+          <span>{feedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="p-1 hover:opacity-75 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* 5 Summary Cards: Today (Up-to-Date), Previous Days, This Month, This Year, Previous Years */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
@@ -600,7 +711,7 @@ export default function InvoicesView({ settings = {}, onViewInvoice }) {
                 type="button"
                 onClick={() => applyPeriodPreset(p.id)}
                 className={`px-3 py-1.5 rounded-lg font-semibold transition cursor-pointer ${
-                  periodPreset === p.id
+                  periodPreset === p.id && statusFilter === 'All'
                     ? 'bg-sky-600 text-white shadow-2xs'
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
@@ -608,6 +719,20 @@ export default function InvoicesView({ settings = {}, onViewInvoice }) {
                 {p.label}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() =>
+                setStatusFilter((prev) => (prev === 'PendingDue' ? 'All' : 'PendingDue'))
+              }
+              className={`px-3 py-1.5 rounded-lg font-bold transition cursor-pointer flex items-center gap-1 ${
+                statusFilter === 'PendingDue'
+                  ? 'bg-red-600 text-white shadow-2xs'
+                  : 'bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100'
+              }`}
+            >
+              <Clock className="w-3.5 h-3.5" />
+              Pending Bills ({allPendingCount})
+            </button>
           </div>
 
           {/* Grouping Mode Switcher */}
@@ -885,6 +1010,27 @@ export default function InvoicesView({ settings = {}, onViewInvoice }) {
                         </td>
                         <td className="py-3 px-4 text-right">
                           <div className="inline-flex items-center gap-1.5">
+                            {Number(inv.balance_due) > 0 && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openPayInvoiceModal(inv)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition cursor-pointer"
+                                  title="Record Payment Against This Bill"
+                                >
+                                  <IndianRupee className="w-3.5 h-3.5" />
+                                  Pay
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openRemindInvoiceModal(inv)}
+                                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-semibold transition cursor-pointer"
+                                  title="Send Payment Reminder"
+                                >
+                                  <Bell className="w-3.5 h-3.5 text-amber-600" />
+                                </button>
+                              </>
+                            )}
                             <button
                               type="button"
                               onClick={() => onViewInvoice(inv)}
@@ -1040,6 +1186,201 @@ export default function InvoicesView({ settings = {}, onViewInvoice }) {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* RECORD INVOICE PAYMENT MODAL */}
+      {payingInvoice && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full overflow-hidden">
+            <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">
+                Receive Payment — {payingInvoice.invoice_number}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPayingInvoice(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleRecordInvoicePayment} className="p-5 space-y-3.5 text-xs">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                <div className="font-bold text-slate-900">{payingInvoice.customer_name}</div>
+                <div className="text-slate-600">
+                  Invoice Total: <strong>{formatCurrency(payingInvoice.grand_total, symbol)}</strong>{' '}
+                  • Already Paid:{' '}
+                  <strong className="text-emerald-700">
+                    {formatCurrency(payingInvoice.amount_paid, symbol)}
+                  </strong>
+                </div>
+                <div className="text-slate-600">
+                  Pending Balance Due:{' '}
+                  <strong className="text-red-600">
+                    {formatCurrency(payingInvoice.balance_due, symbol)}
+                  </strong>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Amount Received ({symbol}) *
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="1"
+                  max={payingInvoice.balance_due}
+                  required
+                  value={payAmount}
+                  onChange={(e) => setPayAmount(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-emerald-400 font-bold text-sm outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Payment Method</label>
+                <select
+                  value={payMethod}
+                  onChange={(e) => setPayMethod(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white outline-none font-semibold"
+                >
+                  <option value="Cash">Cash</option>
+                  <option value="UPI">UPI</option>
+                  <option value="Card">Card</option>
+                  <option value="Bank Transfer">Bank Transfer</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Reference Note</label>
+                <input
+                  type="text"
+                  value={payNote}
+                  onChange={(e) => setPayNote(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setPayingInvoice(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={recordingPay}
+                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                >
+                  {recordingPay ? 'Recording...' : 'Confirm Payment'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* SEND PAYMENT REMINDER MODAL */}
+      {remindingInvoice && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full overflow-hidden">
+            <div className="px-5 py-4 bg-amber-50 border-b border-amber-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Bell className="w-4 h-4 text-amber-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Payment Reminder — {remindingInvoice.invoice_number} (
+                  {formatCurrency(remindingInvoice.balance_due, symbol)} Due)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRemindingInvoice(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Customer Phone / WhatsApp Number
+                </label>
+                <input
+                  type="tel"
+                  value={reminderPhone}
+                  onChange={(e) => setReminderPhone(e.target.value)}
+                  placeholder="Enter 10-digit customer mobile number"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Reminder Message (Editable)
+                </label>
+                <textarea
+                  rows={6}
+                  value={reminderText}
+                  onChange={(e) => setReminderText(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 outline-none leading-relaxed"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cleanDigits = String(reminderPhone || '').replace(/\D/g, '');
+                    const waPhone =
+                      cleanDigits.length === 10 ? `91${cleanDigits}` : cleanDigits;
+                    const url = waPhone
+                      ? `https://wa.me/${waPhone}?text=${encodeURIComponent(reminderText)}`
+                      : `https://wa.me/?text=${encodeURIComponent(reminderText)}`;
+                    window.open(url, '_blank', 'noopener,noreferrer');
+                  }}
+                  className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <MessageSquare className="w-4 h-4" />
+                  WhatsApp
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cleanDigits = String(reminderPhone || '').replace(/\D/g, '');
+                    const plainMsg = reminderText.replace(/\*/g, '');
+                    window.location.href = `sms:${cleanDigits}?body=${encodeURIComponent(plainMsg)}`;
+                  }}
+                  className="py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Phone className="w-4 h-4" />
+                  Send SMS
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(reminderText.replace(/\*/g, ''));
+                    setFeedback({
+                      type: 'success',
+                      text: `Copied payment reminder for Invoice ${remindingInvoice.invoice_number}.`,
+                    });
+                    setRemindingInvoice(null);
+                  }}
+                  className="py-2.5 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Copy className="w-4 h-4" />
+                  Copy Text
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

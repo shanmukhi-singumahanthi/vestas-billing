@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   UserPlus,
   Search,
@@ -10,9 +10,16 @@ import {
   Printer,
   X,
   CheckCircle2,
+  Bell,
+  MessageSquare,
+  Mail,
+  Copy,
+  FileText,
+  Clock,
+  AlertTriangle,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
-import { formatCurrency, formatDateTime } from '../utils/exportAndPdf';
+import { formatCurrency, formatDateTime, formatDateShort } from '../utils/exportAndPdf';
 
 const EMPTY_CUSTOMER = {
   name: '',
@@ -32,8 +39,17 @@ export default function CustomersView({
   onViewInvoice,
 }) {
   const symbol = settings?.currency_symbol || '₹';
+  const [activeSubTab, setActiveSubTab] = useState('customers'); // 'customers' | 'pending_bills' | 'payment_history'
   const [search, setSearch] = useState('');
   const [balanceFilter, setBalanceFilter] = useState('All');
+
+  // Pending bills & payment tracking data
+  const [pendingSummary, setPendingSummary] = useState({
+    pendingInvoices: [],
+    customersWithDues: [],
+    recentPayments: [],
+  });
+  const [loadingPending, setLoadingPending] = useState(false);
 
   // Add/Edit Modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -45,14 +61,67 @@ export default function CustomersView({
   const [selectedCustomerDetail, setSelectedCustomerDetail] = useState(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
 
-  // Record Balance Payment Modal
+  // Record Balance Payment Modal (supports Customer Balance or Specific Pending Invoice)
   const [paymentModalCustomer, setPaymentModalCustomer] = useState(null);
+  const [paymentTargetInvoice, setPaymentTargetInvoice] = useState(null);
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState('Cash');
   const [payNote, setPayNote] = useState('');
   const [recordingPayment, setRecordingPayment] = useState(false);
 
+  // Payment Reminder Modal (WhatsApp / SMS / Email / Copy)
+  const [reminderTarget, setReminderTarget] = useState(null); // { customerName, phone, email, balanceDue, invoices: [], singleInvoice: null }
+  const [customReminderText, setCustomReminderText] = useState('');
+
   const [feedback, setFeedback] = useState(null);
+
+  const loadPendingSummary = async () => {
+    setLoadingPending(true);
+    try {
+      const data = await apiRequest('/api/payments/pending-summary');
+      if (data) {
+        setPendingSummary({
+          pendingInvoices: data.pendingInvoices || [],
+          customersWithDues: data.customersWithDues || [],
+          recentPayments: data.recentPayments || [],
+        });
+      }
+    } catch {
+      // fallback
+    } finally {
+      setLoadingPending(false);
+    }
+  };
+
+  useEffect(() => {
+    loadPendingSummary();
+  }, [customers]);
+
+  const dueMetrics = useMemo(() => {
+    const customersWithDue = customers.filter((c) => Number(c.balance || 0) > 0);
+    const totalCustomerReceivables = customersWithDue.reduce(
+      (sum, c) => sum + Number(c.balance || 0),
+      0
+    );
+    const pendingInvs = pendingSummary.pendingInvoices || [];
+    const totalPendingBillsAmount = pendingInvs.reduce(
+      (sum, inv) => sum + Number(inv.balance_due || 0),
+      0
+    );
+    const totalOutstanding = Math.max(totalCustomerReceivables, totalPendingBillsAmount);
+    const totalCollectedRecent = (pendingSummary.recentPayments || []).reduce(
+      (sum, p) => sum + Number(p.amount || 0),
+      0
+    );
+    return {
+      customersWithDueCount: customersWithDue.length,
+      totalCustomerReceivables,
+      pendingBillsCount: pendingInvs.length,
+      totalPendingBillsAmount,
+      totalOutstanding,
+      totalCollectedRecent,
+    };
+  }, [customers, pendingSummary]);
 
   const filteredCustomers = useMemo(() => {
     return customers.filter((c) => {
@@ -128,36 +197,136 @@ export default function CustomersView({
     }
   };
 
-  const openPaymentModal = (customer) => {
+  const openPaymentModal = (customer, specificInvoice = null) => {
     setPaymentModalCustomer(customer);
-    setPayAmount(String(customer.balance || ''));
+    setPaymentTargetInvoice(specificInvoice);
+    if (specificInvoice) {
+      setPayAmount(String(specificInvoice.balance_due || ''));
+      setPayNote(`Payment against Invoice ${specificInvoice.invoice_number}`);
+    } else {
+      setPayAmount(String(customer?.balance || ''));
+      setPayNote('Pending balance payment received');
+    }
     setPayMethod('Cash');
-    setPayNote('Pending balance payment received');
+  };
+
+  const openInvoiceOnlyPaymentModal = (inv) => {
+    const matchedCust = customers.find(
+      (c) =>
+        (inv.customer_id && Number(c.id) === Number(inv.customer_id)) ||
+        (inv.customer_phone && c.phone === inv.customer_phone)
+    );
+    openPaymentModal(
+      matchedCust || {
+        id: inv.customer_id || null,
+        name: inv.customer_name || 'Walk-in Customer',
+        phone: inv.customer_phone || '',
+        balance: inv.balance_due,
+      },
+      inv
+    );
+  };
+
+  const buildReminderMessage = ({ customerName, balanceDue, singleInvoice, pendingInvoices = [] }) => {
+    const bizName = settings?.business_name || 'Vestas Pharmaceuticals';
+    const bizPhone = settings?.phone || '9603033345';
+    const formattedAmt = formatCurrency(balanceDue, symbol);
+    if (singleInvoice) {
+      return `Dear ${customerName || 'Customer'},\n\nGreetings from *${bizName}*.\nThis is a gentle payment reminder regarding Invoice *${singleInvoice.invoice_number}* dated ${formatDateShort(singleInvoice.created_at)} (Bill Total: ${formatCurrency(singleInvoice.grand_total, symbol)}).\n\n*Pending Balance Due: ${formattedAmt}*\n\nKindly arrange the payment at your earliest convenience. If already paid, please ignore this reminder.\n\nThank you,\n*${bizName}*\nContact: ${bizPhone}`;
+    }
+    const invLines =
+      pendingInvoices.length > 0
+        ? `\nPending Bills:\n` +
+          pendingInvoices
+            .slice(0, 5)
+            .map(
+              (i) =>
+                `• ${i.invoice_number} (${formatDateShort(i.created_at)}): Due ${formatCurrency(i.balance_due, symbol)}`
+            )
+            .join('\n') +
+          '\n'
+        : '';
+    return `Dear ${customerName || 'Customer'},\n\nGreetings from *${bizName}*.\nThis is a friendly reminder regarding your outstanding account balance with us.${invLines}\n*Total Outstanding Balance Due: ${formattedAmt}*\n\nKindly settle the pending amount at your earliest convenience. Please contact us at ${bizPhone} for any queries.\n\nThank you,\n*${bizName}*`;
+  };
+
+  const openReminderModalForCustomer = (customer) => {
+    const custPendingBills = (pendingSummary.pendingInvoices || []).filter(
+      (inv) =>
+        (inv.customer_id && Number(inv.customer_id) === Number(customer.id)) ||
+        (customer.phone && inv.customer_phone === customer.phone) ||
+        inv.customer_name?.toLowerCase() === customer.name?.toLowerCase()
+    );
+    const target = {
+      customerName: customer.name,
+      phone: customer.phone || '',
+      email: customer.email || '',
+      balanceDue: Number(customer.balance || 0),
+      pendingInvoices: custPendingBills,
+      singleInvoice: null,
+    };
+    setReminderTarget(target);
+    setCustomReminderText(buildReminderMessage(target));
+  };
+
+  const openReminderModalForInvoice = (inv) => {
+    const matchedCust = customers.find(
+      (c) =>
+        (inv.customer_id && Number(c.id) === Number(inv.customer_id)) ||
+        (inv.customer_phone && c.phone === inv.customer_phone)
+    );
+    const target = {
+      customerName: inv.customer_name || matchedCust?.name || 'Customer',
+      phone: inv.customer_phone || matchedCust?.phone || '',
+      email: matchedCust?.email || '',
+      balanceDue: Number(inv.balance_due || 0),
+      pendingInvoices: [inv],
+      singleInvoice: inv,
+    };
+    setReminderTarget(target);
+    setCustomReminderText(buildReminderMessage(target));
   };
 
   const handleRecordPayment = async (e) => {
     e.preventDefault();
-    if (!paymentModalCustomer) return;
+    if (!paymentModalCustomer && !paymentTargetInvoice) return;
     setRecordingPayment(true);
     setFeedback(null);
     try {
-      await apiRequest(`/api/customers/${paymentModalCustomer.id}/payment`, {
-        method: 'POST',
-        body: JSON.stringify({
-          amount: parseFloat(payAmount),
-          payment_method: payMethod,
-          reference_note: payNote,
-        }),
-      });
+      if (paymentTargetInvoice && (!paymentModalCustomer?.id || paymentTargetInvoice.id)) {
+        await apiRequest(`/api/invoices/${paymentTargetInvoice.id}/payment`, {
+          method: 'POST',
+          body: JSON.stringify({
+            amount: parseFloat(payAmount),
+            payment_method: payMethod,
+            reference_note: payNote,
+          }),
+        });
+      } else {
+        await apiRequest(`/api/customers/${paymentModalCustomer.id}/payment`, {
+          method: 'POST',
+          body: JSON.stringify({
+            amount: parseFloat(payAmount),
+            payment_method: payMethod,
+            invoice_id: paymentTargetInvoice?.id || null,
+            reference_note: payNote,
+          }),
+        });
+      }
       setFeedback({
         type: 'success',
         text: `Recorded payment of ${formatCurrency(payAmount, symbol)} from ${
-          paymentModalCustomer.name
+          paymentModalCustomer?.name || paymentTargetInvoice?.customer_name || 'Customer'
         }.`,
       });
       setPaymentModalCustomer(null);
+      setPaymentTargetInvoice(null);
       onRefresh();
-      if (selectedCustomerDetail && selectedCustomerDetail.id === paymentModalCustomer.id) {
+      loadPendingSummary();
+      if (
+        selectedCustomerDetail &&
+        paymentModalCustomer?.id &&
+        selectedCustomerDetail.id === paymentModalCustomer.id
+      ) {
         openCustomerHistory(paymentModalCustomer);
       }
     } catch (err) {
@@ -209,32 +378,378 @@ export default function CustomersView({
         </div>
       )}
 
-      {/* Search & Filter */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs flex flex-col sm:flex-row items-center justify-between gap-3">
-        <div className="relative w-full sm:max-w-md">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search customer by name, phone, GSTIN, or address..."
-            className="w-full pl-10 pr-4 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:border-sky-600 outline-none"
-          />
+      {/* Outstanding Balances, Pending Bills & Payment Tracking Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div
+          onClick={() => {
+            setActiveSubTab('customers');
+            setBalanceFilter('pending');
+          }}
+          className={`p-4 rounded-2xl border transition cursor-pointer ${
+            activeSubTab === 'customers' && balanceFilter === 'pending'
+              ? 'bg-red-50 border-red-400 shadow-xs'
+              : 'bg-white border-slate-200 hover:border-red-300'
+          }`}
+        >
+          <div className="text-[11px] font-bold uppercase tracking-wider text-red-700 flex items-center justify-between">
+            <span>Total Outstanding Balance</span>
+            <AlertTriangle className="w-4 h-4 text-red-600" />
+          </div>
+          <div className="text-lg font-extrabold text-slate-900 mt-1">
+            {formatCurrency(dueMetrics.totalOutstanding, symbol)}
+          </div>
+          <div className="text-xs text-slate-500 mt-0.5">
+            {dueMetrics.customersWithDueCount} customer(s) with pending dues
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
-          <select
-            value={balanceFilter}
-            onChange={(e) => setBalanceFilter(e.target.value)}
-            className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-300 bg-white outline-none"
-          >
-            <option value="All">All Customers</option>
-            <option value="pending">With Pending Balance Due</option>
-          </select>
+        <div
+          onClick={() => setActiveSubTab('pending_bills')}
+          className={`p-4 rounded-2xl border transition cursor-pointer ${
+            activeSubTab === 'pending_bills'
+              ? 'bg-amber-50 border-amber-400 shadow-xs'
+              : 'bg-white border-slate-200 hover:border-amber-300'
+          }`}
+        >
+          <div className="text-[11px] font-bold uppercase tracking-wider text-amber-800 flex items-center justify-between">
+            <span>Pending & Partial Bills</span>
+            <Clock className="w-4 h-4 text-amber-600" />
+          </div>
+          <div className="text-lg font-extrabold text-slate-900 mt-1">
+            {formatCurrency(dueMetrics.totalPendingBillsAmount, symbol)}
+          </div>
+          <div className="text-xs text-slate-500 mt-0.5">
+            {dueMetrics.pendingBillsCount} unpaid / partial invoice(s)
+          </div>
+        </div>
+
+        <div
+          onClick={() => setActiveSubTab('payment_history')}
+          className={`p-4 rounded-2xl border transition cursor-pointer ${
+            activeSubTab === 'payment_history'
+              ? 'bg-emerald-50 border-emerald-400 shadow-xs'
+              : 'bg-white border-slate-200 hover:border-emerald-300'
+          }`}
+        >
+          <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 flex items-center justify-between">
+            <span>Settled Balance Payments</span>
+            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+          </div>
+          <div className="text-lg font-extrabold text-slate-900 mt-1">
+            {formatCurrency(dueMetrics.totalCollectedRecent, symbol)}
+          </div>
+          <div className="text-xs text-slate-500 mt-0.5">
+            {(pendingSummary.recentPayments || []).length} recorded payment transaction(s)
+          </div>
+        </div>
+
+        <div
+          onClick={() => {
+            setActiveSubTab('customers');
+            setBalanceFilter('All');
+          }}
+          className={`p-4 rounded-2xl border transition cursor-pointer ${
+            activeSubTab === 'customers' && balanceFilter === 'All'
+              ? 'bg-sky-50 border-sky-400 shadow-xs'
+              : 'bg-white border-slate-200 hover:border-sky-300'
+          }`}
+        >
+          <div className="text-[11px] font-bold uppercase tracking-wider text-sky-700 flex items-center justify-between">
+            <span>All Customer Accounts</span>
+            <IndianRupee className="w-4 h-4 text-sky-600" />
+          </div>
+          <div className="text-lg font-extrabold text-slate-900 mt-1">{customers.length}</div>
+          <div className="text-xs text-slate-500 mt-0.5">
+            Click to view all registered buyers
+          </div>
         </div>
       </div>
 
-      {/* Customers Table */}
+      {/* View Mode Tabs & Search Bar */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('customers')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+              activeSubTab === 'customers'
+                ? 'bg-sky-600 text-white shadow-2xs'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            Customer Balances ({customers.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('pending_bills')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+              activeSubTab === 'pending_bills'
+                ? 'bg-amber-600 text-white shadow-2xs'
+                : 'bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100'
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5" />
+            Pending Bills ({dueMetrics.pendingBillsCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('payment_history')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+              activeSubTab === 'payment_history'
+                ? 'bg-emerald-600 text-white shadow-2xs'
+                : 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
+            }`}
+          >
+            <CheckCircle2 className="w-3.5 h-3.5" />
+            Payment Tracking Log ({(pendingSummary.recentPayments || []).length})
+          </button>
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-center gap-2.5 flex-1 lg:max-w-xl">
+          <div className="relative w-full">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search customer, invoice no, phone, GSTIN..."
+              className="w-full pl-10 pr-4 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:border-sky-600 outline-none"
+            />
+          </div>
+
+          {activeSubTab === 'customers' && (
+            <select
+              value={balanceFilter}
+              onChange={(e) => setBalanceFilter(e.target.value)}
+              className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-300 bg-white outline-none w-full sm:w-auto shrink-0"
+            >
+              <option value="All">All Customers</option>
+              <option value="pending">With Pending Balance Due</option>
+            </select>
+          )}
+        </div>
+      </div>
+
+      {/* TAB 2: PENDING & PARTIAL BILLS TRACKER */}
+      {activeSubTab === 'pending_bills' && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+          <div className="px-5 py-3.5 bg-amber-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Pending & Partial Bills Register ({dueMetrics.pendingBillsCount})
+              </h3>
+              <p className="text-xs text-slate-500">
+                Track unpaid and partially paid invoices, collect balance payments, or send direct payment reminders
+              </p>
+            </div>
+            <span className="px-3 py-1 rounded-full bg-red-100 text-red-800 text-xs font-bold">
+              Total Bills Due: {formatCurrency(dueMetrics.totalPendingBillsAmount, symbol)}
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 text-slate-600 uppercase border-b border-slate-200">
+                <tr>
+                  <th className="py-3 px-4 font-semibold">Invoice No</th>
+                  <th className="py-3 px-3 font-semibold">Bill Date & Age</th>
+                  <th className="py-3 px-3 font-semibold">Customer & Phone</th>
+                  <th className="py-3 px-3 font-semibold">Status</th>
+                  <th className="py-3 px-3 font-semibold text-right">Bill Total</th>
+                  <th className="py-3 px-3 font-semibold text-right">Paid</th>
+                  <th className="py-3 px-3 font-semibold text-right">Balance Due</th>
+                  <th className="py-3 px-4 font-semibold text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {loadingPending ? (
+                  <tr>
+                    <td colSpan={8} className="py-12 text-center text-slate-400">
+                      Loading pending bills...
+                    </td>
+                  </tr>
+                ) : (pendingSummary.pendingInvoices || []).filter((inv) => {
+                    if (!search.trim()) return true;
+                    const q = search.trim().toLowerCase();
+                    return (
+                      inv.invoice_number.toLowerCase().includes(q) ||
+                      (inv.customer_name && inv.customer_name.toLowerCase().includes(q)) ||
+                      (inv.customer_phone && inv.customer_phone.toLowerCase().includes(q))
+                    );
+                  }).length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-12 text-center text-slate-400">
+                      No pending or partially paid bills found. All invoices are settled!
+                    </td>
+                  </tr>
+                ) : (
+                  (pendingSummary.pendingInvoices || [])
+                    .filter((inv) => {
+                      if (!search.trim()) return true;
+                      const q = search.trim().toLowerCase();
+                      return (
+                        inv.invoice_number.toLowerCase().includes(q) ||
+                        (inv.customer_name && inv.customer_name.toLowerCase().includes(q)) ||
+                        (inv.customer_phone && inv.customer_phone.toLowerCase().includes(q))
+                      );
+                    })
+                    .map((inv) => {
+                      const daysOld = Math.max(
+                        0,
+                        Math.floor(
+                          (Date.now() - new Date(inv.created_at).getTime()) / (1000 * 60 * 60 * 24)
+                        )
+                      );
+                      return (
+                        <tr key={inv.id} className="hover:bg-slate-50/80">
+                          <td className="py-3 px-4 font-bold text-sky-700">{inv.invoice_number}</td>
+                          <td className="py-3 px-3">
+                            <div className="font-semibold text-slate-800">
+                              {formatDateTime(inv.created_at)}
+                            </div>
+                            <div
+                              className={`text-[10px] font-bold ${
+                                daysOld > 30
+                                  ? 'text-red-600'
+                                  : daysOld > 7
+                                  ? 'text-amber-600'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              {daysOld === 0 ? 'Billed Today' : `${daysOld} day(s) pending`}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3">
+                            <div className="font-bold text-slate-900">{inv.customer_name}</div>
+                            {inv.customer_phone && (
+                              <div className="text-[11px] text-slate-500">{inv.customer_phone}</div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3">
+                            <span
+                              className={`inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                                inv.payment_status === 'Partial'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-red-50 text-red-700 border-red-200'
+                              }`}
+                            >
+                              {inv.payment_status} ({inv.payment_method})
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 text-right font-semibold text-slate-800">
+                            {formatCurrency(inv.grand_total, symbol)}
+                          </td>
+                          <td className="py-3 px-3 text-right text-emerald-700 font-semibold">
+                            {formatCurrency(inv.amount_paid, symbol)}
+                          </td>
+                          <td className="py-3 px-3 text-right">
+                            <span className="inline-flex px-2.5 py-1 rounded-full font-bold text-[11px] bg-red-50 text-red-700 border border-red-200">
+                              {formatCurrency(inv.balance_due, symbol)}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openInvoiceOnlyPaymentModal(inv)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition cursor-pointer"
+                              >
+                                <IndianRupee className="w-3.5 h-3.5" />
+                                Receive Payment
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openReminderModalForInvoice(inv)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-semibold transition cursor-pointer"
+                                title="Send Payment Reminder"
+                              >
+                                <Bell className="w-3.5 h-3.5 text-amber-600" />
+                                Remind
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onViewInvoice(inv)}
+                                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 font-semibold transition cursor-pointer"
+                                title="View / Print Bill"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: PAYMENT SETTLEMENT TRACKING LOG */}
+      {activeSubTab === 'payment_history' && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+          <div className="px-5 py-3.5 bg-emerald-50/70 border-b border-slate-200 flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Customer Payment & Balance Settlement Log
+              </h3>
+              <p className="text-xs text-slate-500">
+                Chronological history of payments received against pending bills and customer credit accounts
+              </p>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 text-slate-600 uppercase border-b border-slate-200">
+                <tr>
+                  <th className="py-3 px-4 font-semibold">Payment Date</th>
+                  <th className="py-3 px-3 font-semibold">Customer Name</th>
+                  <th className="py-3 px-3 font-semibold">Invoice Ref</th>
+                  <th className="py-3 px-3 font-semibold">Payment Mode</th>
+                  <th className="py-3 px-3 font-semibold">Reference Note</th>
+                  <th className="py-3 px-4 font-semibold text-right">Amount Received</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {(pendingSummary.recentPayments || []).length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-12 text-center text-slate-400">
+                      No balance payment transactions recorded yet.
+                    </td>
+                  </tr>
+                ) : (
+                  (pendingSummary.recentPayments || []).map((pay) => (
+                    <tr key={pay.id} className="hover:bg-slate-50">
+                      <td className="py-3 px-4 text-slate-600">
+                        {formatDateTime(pay.created_at)}
+                      </td>
+                      <td className="py-3 px-3 font-bold text-slate-900">
+                        {pay.customer_name || 'Customer'}
+                        {pay.customer_phone && (
+                          <div className="text-[11px] font-normal text-slate-500">
+                            {pay.customer_phone}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 font-bold text-sky-700">
+                        {pay.invoice_number || 'Account Balance'}
+                      </td>
+                      <td className="py-3 px-3 font-semibold">{pay.payment_method}</td>
+                      <td className="py-3 px-3 text-slate-600">{pay.reference_note}</td>
+                      <td className="py-3 px-4 text-right font-bold text-emerald-700">
+                        {formatCurrency(pay.amount, symbol)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 1: Customers Table */}
+      {activeSubTab === 'customers' && (
       <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-left">
@@ -300,13 +815,24 @@ export default function CustomersView({
                             Purchase History
                           </button>
                           {hasDue && (
-                            <button
-                              type="button"
-                              onClick={() => openPaymentModal(c)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition cursor-pointer"
-                            >
-                              Receive Payment
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openPaymentModal(c)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition cursor-pointer"
+                              >
+                                Receive Payment
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openReminderModalForCustomer(c)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-semibold transition cursor-pointer"
+                                title="Send Payment Reminder"
+                              >
+                                <Bell className="w-3.5 h-3.5 text-amber-600" />
+                                Remind
+                              </button>
+                            </>
                           )}
                           <button
                             type="button"
@@ -326,6 +852,7 @@ export default function CustomersView({
           </table>
         </div>
       </div>
+      )}
 
       {/* Add / Edit Customer Modal */}
       {modalOpen && (
@@ -534,14 +1061,35 @@ export default function CustomersView({
                               {formatCurrency(inv.balance_due, symbol)}
                             </td>
                             <td className="py-2.5 px-3 text-right">
-                              <button
-                                type="button"
-                                onClick={() => onViewInvoice(inv)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 font-semibold cursor-pointer"
-                              >
-                                <Printer className="w-3.5 h-3.5" />
-                                View / Reprint
-                              </button>
+                              <div className="inline-flex items-center gap-1.5">
+                                {Number(inv.balance_due) > 0 && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => openPaymentModal(selectedCustomerDetail, inv)}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                                    >
+                                      Pay Bill
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openReminderModalForInvoice(inv)}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-semibold cursor-pointer"
+                                    >
+                                      <Bell className="w-3 h-3 text-amber-600" />
+                                      Remind
+                                    </button>
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => onViewInvoice(inv)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 font-semibold cursor-pointer"
+                                >
+                                  <Printer className="w-3.5 h-3.5" />
+                                  View / Reprint
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         ))
@@ -590,16 +1138,21 @@ export default function CustomersView({
       )}
 
       {/* Receive Payment Modal */}
-      {paymentModalCustomer && (
+      {(paymentModalCustomer || paymentTargetInvoice) && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden">
             <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900">
-                Receive Balance Payment
+                {paymentTargetInvoice
+                  ? `Receive Payment — ${paymentTargetInvoice.invoice_number}`
+                  : 'Receive Balance Payment'}
               </h3>
               <button
                 type="button"
-                onClick={() => setPaymentModalCustomer(null)}
+                onClick={() => {
+                  setPaymentModalCustomer(null);
+                  setPaymentTargetInvoice(null);
+                }}
                 className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -607,12 +1160,25 @@ export default function CustomersView({
             </div>
 
             <form onSubmit={handleRecordPayment} className="p-6 space-y-4 text-xs">
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                <div className="font-bold text-slate-900">{paymentModalCustomer.name}</div>
-                <div className="text-slate-600 mt-0.5">
-                  Current Pending Balance:{' '}
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                <div className="font-bold text-slate-900">
+                  {paymentModalCustomer?.name || paymentTargetInvoice?.customer_name}
+                </div>
+                {paymentTargetInvoice && (
+                  <div className="text-sky-700 font-semibold">
+                    Bill: {paymentTargetInvoice.invoice_number} (Total:{' '}
+                    {formatCurrency(paymentTargetInvoice.grand_total, symbol)})
+                  </div>
+                )}
+                <div className="text-slate-600">
+                  Pending Amount Due:{' '}
                   <strong className="text-red-600">
-                    {formatCurrency(paymentModalCustomer.balance, symbol)}
+                    {formatCurrency(
+                      paymentTargetInvoice
+                        ? paymentTargetInvoice.balance_due
+                        : paymentModalCustomer?.balance,
+                      symbol
+                    )}
                   </strong>
                 </div>
               </div>
@@ -659,7 +1225,10 @@ export default function CustomersView({
               <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-200">
                 <button
                   type="button"
-                  onClick={() => setPaymentModalCustomer(null)}
+                  onClick={() => {
+                    setPaymentModalCustomer(null);
+                    setPaymentTargetInvoice(null);
+                  }}
                   className="px-4 py-2 rounded-xl border border-slate-300 font-semibold text-slate-700 cursor-pointer"
                 >
                   Cancel
@@ -673,6 +1242,129 @@ export default function CustomersView({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Send Payment Reminder Modal (WhatsApp, SMS, Email, Copy) */}
+      {reminderTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden">
+            <div className="px-6 py-4 bg-amber-50 border-b border-amber-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Bell className="w-5 h-5 text-amber-600" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Send Payment Reminder — {reminderTarget.customerName}
+                  </h3>
+                  <p className="text-[11px] text-slate-600">
+                    Outstanding Due:{' '}
+                    <strong className="text-red-600">
+                      {formatCurrency(reminderTarget.balanceDue, symbol)}
+                    </strong>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReminderTarget(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Customer Phone / WhatsApp Number
+                </label>
+                <input
+                  type="tel"
+                  value={reminderTarget.phone}
+                  onChange={(e) =>
+                    setReminderTarget({ ...reminderTarget, phone: e.target.value })
+                  }
+                  placeholder="Enter 10-digit customer mobile number"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 outline-none focus:border-sky-600"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Payment Reminder Message (Editable)
+                </label>
+                <textarea
+                  rows={7}
+                  value={customReminderText}
+                  onChange={(e) => setCustomReminderText(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 outline-none focus:border-sky-600 leading-relaxed"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cleanDigits = String(reminderTarget.phone || '').replace(/\D/g, '');
+                    const waPhone =
+                      cleanDigits.length === 10
+                        ? `91${cleanDigits}`
+                        : cleanDigits;
+                    const url = waPhone
+                      ? `https://wa.me/${waPhone}?text=${encodeURIComponent(customReminderText)}`
+                      : `https://wa.me/?text=${encodeURIComponent(customReminderText)}`;
+                    window.open(url, '_blank', 'noopener,noreferrer');
+                  }}
+                  className="py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <MessageSquare className="w-4 h-4" />
+                  Send via WhatsApp
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cleanDigits = String(reminderTarget.phone || '').replace(/\D/g, '');
+                    const plainMsg = customReminderText.replace(/\*/g, '');
+                    window.location.href = `sms:${cleanDigits}?body=${encodeURIComponent(plainMsg)}`;
+                  }}
+                  className="py-2.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Phone className="w-4 h-4" />
+                  Send via SMS
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const plainMsg = customReminderText.replace(/\*/g, '');
+                    const subj = `Payment Reminder — ${settings?.business_name || 'Vestas Pharmaceuticals'}`;
+                    window.location.href = `mailto:${reminderTarget.email || ''}?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(plainMsg)}`;
+                  }}
+                  className="py-2.5 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Mail className="w-4 h-4 text-sky-600" />
+                  Send via Email
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(customReminderText.replace(/\*/g, ''));
+                    setFeedback({
+                      type: 'success',
+                      text: `Copied payment reminder for ${reminderTarget.customerName} to clipboard.`,
+                    });
+                    setReminderTarget(null);
+                  }}
+                  className="py-2.5 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Copy className="w-4 h-4 text-slate-600" />
+                  Copy Reminder Text
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

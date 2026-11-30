@@ -653,6 +653,56 @@ async function handleOfflineRequest(endpoint, method, body) {
       await idbPut('invoices', updated);
       return updated;
     }
+
+    // Record payment against an invoice offline: POST /api/invoices/:id/payment
+    const payInvMatch = endpoint.match(/^\/api\/invoices\/(\d+)\/payment$/);
+    if (method === 'POST' && payInvMatch) {
+      const invId = parseInt(payInvMatch[1], 10);
+      const existing = allInvoices.find((i) => Number(i.id) === invId);
+      if (!existing) throw new Error('Invoice not found in offline storage.');
+      const payAmt = Math.max(0, parseFloat(body?.amount || 0));
+      const currentDue = Number(existing.balance_due || 0);
+      const appliedAmt = Math.min(currentDue, +payAmt.toFixed(2));
+      const newPaid = +(Number(existing.amount_paid || 0) + appliedAmt).toFixed(2);
+      const newDue = Math.max(0, +(Number(existing.grand_total) - newPaid).toFixed(2));
+      const newStatus = newDue <= 0 ? 'Paid' : 'Partial';
+      const updated = {
+        ...existing,
+        amount_paid: newPaid,
+        balance_due: newDue,
+        payment_status: newStatus,
+      };
+      await idbPut('invoices', updated);
+
+      if (existing.customer_id) {
+        const allCustomers = await idbGetAll('customers');
+        const cust = allCustomers.find((c) => Number(c.id) === Number(existing.customer_id));
+        if (cust) {
+          await idbPut('customers', {
+            ...cust,
+            balance: Math.max(0, +(Number(cust.balance || 0) - appliedAmt).toFixed(2)),
+          });
+        }
+      }
+      return updated;
+    }
+  }
+
+  // Pending bills & payments summary offline
+  if (endpoint === '/api/payments/pending-summary') {
+    const [allInvoices, allCustomers] = await Promise.all([
+      idbGetAll('invoices'),
+      idbGetAll('customers'),
+    ]);
+    return {
+      pendingInvoices: allInvoices
+        .filter((i) => Number(i.balance_due || 0) > 0)
+        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at)),
+      customersWithDues: allCustomers
+        .filter((c) => Number(c.balance || 0) > 0)
+        .sort((a, b) => Number(b.balance) - Number(a.balance)),
+      recentPayments: [],
+    };
   }
 
   // 6. Customers & Movements & Reports fallback
