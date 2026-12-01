@@ -24,6 +24,7 @@ export default function BillScannerModal({ onClose, onStockUpdated, settings = {
   const [isScanning, setIsScanning] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
+  const [stockDirection, setStockDirection] = useState('INWARD'); // 'INWARD' | 'OUTWARD' | 'SET_EXACT'
 
   // Extracted Bill State
   const [invoiceNumber, setInvoiceNumber] = useState('');
@@ -244,7 +245,7 @@ export default function BillScannerModal({ onClose, onStockUpdated, settings = {
 
   const handleSaveAndInward = async () => {
     if (billItems.length === 0) {
-      setFeedback({ type: 'error', text: 'No medicine items to inward.' });
+      setFeedback({ type: 'error', text: 'No medicine items to update.' });
       return;
     }
 
@@ -254,6 +255,7 @@ export default function BillScannerModal({ onClose, onStockUpdated, settings = {
       const payload = {
         invoice_number: invoiceNumber.trim(),
         invoice_date: invoiceDate,
+        direction: stockDirection,
         party: {
           name: partyName.trim(),
           address: partyAddress.trim(),
@@ -269,9 +271,16 @@ export default function BillScannerModal({ onClose, onStockUpdated, settings = {
         body: JSON.stringify(payload),
       });
 
+      const actionLabel =
+        stockDirection === 'OUTWARD'
+          ? `Successfully outwarded (deducted) ${totalInwardUnits} units`
+          : stockDirection === 'SET_EXACT'
+          ? `Successfully updated/edited exact stock (${totalInwardUnits} units)`
+          : `Successfully inwarded (added) ${totalInwardUnits} units`;
+
       setFeedback({
         type: 'success',
-        text: `Successfully inwarded ${totalInwardUnits} units across ${res.updated_batches_count || billItems.length} batches! Stock has been updated batch-wise.`,
+        text: `${actionLabel} across ${res.updated_batches_count || billItems.length} batch(es)! Inventory updated.`,
       });
 
       if (onStockUpdated) {
@@ -282,7 +291,7 @@ export default function BillScannerModal({ onClose, onStockUpdated, settings = {
         onClose();
       }, 1500);
     } catch (err) {
-      setFeedback({ type: 'error', text: err.message || 'Failed to inward stock.' });
+      setFeedback({ type: 'error', text: err.message || 'Failed to update stock.' });
     } finally {
       setIsSaving(false);
     }
@@ -299,10 +308,10 @@ export default function BillScannerModal({ onClose, onStockUpdated, settings = {
             </div>
             <div>
               <h2 className="text-base font-bold flex items-center gap-2">
-                Smart Bill Image Scanner & Batch-wise Stock Inward
+                Smart Bill Scanner — Inward / Outward & Stock Update
               </h2>
               <p className="text-xs text-sky-200">
-                Upload or capture any pharmaceutical purchase/sales bill image — detects medicines, batches, expiry & rates automatically
+                Upload or capture any bill image/PDF — choose Inward (+ Add), Outward (- Deduct), or Update Existing Stock
               </p>
             </div>
           </div>
@@ -687,26 +696,101 @@ export default function BillScannerModal({ onClose, onStockUpdated, settings = {
             </div>
           </div>
 
+          {/* Stock Movement Direction Selector (Inward / Outward / Update Existing) */}
+          <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-bold text-slate-900">
+                Stock Action Mode (Inward / Outward / Edit Existing Data)
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Choose whether this scanned bill should add stock, deduct stock, or update existing batch quantities & rates
+              </p>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 bg-white p-1 rounded-xl border border-slate-200 text-xs font-bold shrink-0">
+              <button
+                type="button"
+                onClick={() => setStockDirection('INWARD')}
+                className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                  stockDirection === 'INWARD'
+                    ? 'bg-emerald-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:bg-emerald-50 hover:text-emerald-800'
+                }`}
+              >
+                + Inward Stock
+              </button>
+              <button
+                type="button"
+                onClick={() => setStockDirection('OUTWARD')}
+                className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                  stockDirection === 'OUTWARD'
+                    ? 'bg-red-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:bg-red-50 hover:text-red-800'
+                }`}
+              >
+                - Outward Stock
+              </button>
+              <button
+                type="button"
+                onClick={() => setStockDirection('SET_EXACT')}
+                className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                  stockDirection === 'SET_EXACT'
+                    ? 'bg-sky-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:bg-sky-50 hover:text-sky-800'
+                }`}
+              >
+                = Edit / Set Stock
+              </button>
+            </div>
+          </div>
+
           {/* Totals Summary Banner */}
           {billItems.length > 0 && (
-            <div className="bg-sky-50 border border-sky-200 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div
+              className={`border rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs ${
+                stockDirection === 'OUTWARD'
+                  ? 'bg-red-50 border-red-200'
+                  : stockDirection === 'SET_EXACT'
+                  ? 'bg-sky-50 border-sky-200'
+                  : 'bg-emerald-50 border-emerald-200'
+              }`}
+            >
               <div className="flex flex-wrap items-center gap-5">
                 <div>
                   <span className="text-slate-500">Total Medicines: </span>
                   <span className="font-bold text-slate-900">{billItems.length}</span>
                 </div>
                 <div>
-                  <span className="text-slate-500">Total Inward Units: </span>
-                  <span className="font-bold text-sky-800">{totalInwardUnits} units</span>
+                  <span className="text-slate-500">
+                    {stockDirection === 'OUTWARD'
+                      ? 'Total Outward Units: '
+                      : stockDirection === 'SET_EXACT'
+                      ? 'New Exact Stock Total: '
+                      : 'Total Inward Units: '}
+                  </span>
+                  <span
+                    className={`font-bold ${
+                      stockDirection === 'OUTWARD'
+                        ? 'text-red-700'
+                        : stockDirection === 'SET_EXACT'
+                        ? 'text-sky-800'
+                        : 'text-emerald-800'
+                    }`}
+                  >
+                    {stockDirection === 'OUTWARD' ? `-${totalInwardUnits}` : totalInwardUnits} units
+                  </span>
                 </div>
                 <div>
-                  <span className="text-slate-500">Total Purchase Cost: </span>
+                  <span className="text-slate-500">Total Value: </span>
                   <span className="font-bold text-slate-900">{formatCurrency(totalTaxable, '₹')}</span>
                 </div>
               </div>
 
-              <div className="text-[11px] text-sky-700 font-medium">
-                Stock will be added to the exact batch numbers specified above.
+              <div className="text-[11px] font-semibold text-slate-700">
+                {stockDirection === 'OUTWARD'
+                  ? 'Units will be deducted from matching existing batches.'
+                  : stockDirection === 'SET_EXACT'
+                  ? 'Existing batches will be updated to these exact quantities, expiries & prices.'
+                  : 'Units will be added to matching batch numbers (or created as new batches).'}
               </div>
             </div>
           )}
@@ -726,10 +810,22 @@ export default function BillScannerModal({ onClose, onStockUpdated, settings = {
             type="button"
             disabled={isSaving || billItems.length === 0}
             onClick={handleSaveAndInward}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition cursor-pointer disabled:opacity-50"
+            className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-white text-xs font-bold shadow-sm transition cursor-pointer disabled:opacity-50 ${
+              stockDirection === 'OUTWARD'
+                ? 'bg-red-600 hover:bg-red-700'
+                : stockDirection === 'SET_EXACT'
+                ? 'bg-sky-600 hover:bg-sky-700'
+                : 'bg-emerald-600 hover:bg-emerald-700'
+            }`}
           >
             <CheckCircle2 className="w-4 h-4" />
-            {isSaving ? 'Inwarding Batches...' : 'Confirm & Inward Stock Batch-wise'}
+            {isSaving
+              ? 'Updating Inventory...'
+              : stockDirection === 'OUTWARD'
+              ? 'Confirm & Outward Stock (- Deduct)'
+              : stockDirection === 'SET_EXACT'
+              ? 'Confirm & Update Existing Stock Data'
+              : 'Confirm & Inward Stock (+ Add)'}
           </button>
         </div>
       </div>

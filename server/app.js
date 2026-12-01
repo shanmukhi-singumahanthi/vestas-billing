@@ -307,12 +307,12 @@ app.put('/api/inventory/ocr-config', authenticateToken, requireOwner, async (req
   }
 });
 
-// Inward Scanned Bill & Update Stock Batch-wise
+// Inward / Outward / Update Scanned Bill Stock Batch-wise
 app.post('/api/inventory/inward-scanned-bill', authenticateToken, async (req, res) => {
   try {
-    const { invoice_number, invoice_date, party, items } = req.body || {};
+    const { invoice_number, invoice_date, party, items, direction } = req.body || {};
     if (!Array.isArray(items) || items.length === 0) {
-      return res.status(400).json({ error: 'At least one medicine item is required to inward stock.' });
+      return res.status(400).json({ error: 'At least one medicine item is required to update stock.' });
     }
     const db = await getDb();
     const result = await inwardBillItems(db, {
@@ -320,11 +320,12 @@ app.post('/api/inventory/inward-scanned-bill', authenticateToken, async (req, re
       invoice_date,
       party,
       items,
+      direction: (direction || 'INWARD').toUpperCase(),
       performed_by: req.user.fullName || req.user.username || 'S. Satyendranath (Proprietor)',
     });
     res.json(result);
   } catch (err) {
-    console.error('Inward bill error:', err);
+    console.error('Scanned bill stock update error:', err);
     res.status(500).json({ error: err.message });
   }
 });

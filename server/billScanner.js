@@ -438,9 +438,24 @@ Convert MM/YY expiry (e.g. 04/28) to YYYY-MM-DD (2028-04-30). Default HSN to 300
 }
 
 /**
- * Updates inventory stock batch-wise based on verified bill items
+ * Updates inventory stock batch-wise based on verified bill items.
+ * Supports direction: 'INWARD' (+ add stock), 'OUTWARD' (- deduct stock), or 'SET_EXACT' (= update/replace exact stock & details).
  */
-export async function inwardBillItems(db, { invoice_number, invoice_date, party, items = [], performed_by = 'S. Satyendranath (Proprietor)' }) {
+export async function inwardBillItems(
+  db,
+  {
+    invoice_number,
+    invoice_date,
+    party,
+    items = [],
+    direction = 'INWARD',
+    performed_by = 'S. Satyendranath (Proprietor)',
+  }
+) {
+  const mode = ['INWARD', 'OUTWARD', 'SET_EXACT'].includes(String(direction).toUpperCase())
+    ? String(direction).toUpperCase()
+    : 'INWARD';
+
   return await db.transaction(async (tx) => {
     const updatedProducts = [];
     const stockMovements = [];
@@ -475,7 +490,7 @@ export async function inwardBillItems(db, { invoice_number, invoice_date, party,
       const expDate = item.expiry_date || '2028-06-30';
       const qtyBilled = Math.max(0, parseInt(item.quantity || item.billed_quantity || 0, 10));
       const qtyFree = Math.max(0, parseInt(item.free_quantity || 0, 10));
-      const totalInwardQty = item.total_quantity ? parseInt(item.total_quantity, 10) : (qtyBilled + qtyFree);
+      const totalQty = item.total_quantity ? parseInt(item.total_quantity, 10) : qtyBilled + qtyFree;
       const purchasePrice = parseFloat(item.purchase_price || 0);
       const sellingPrice = parseFloat(item.selling_price || item.ptr || purchasePrice);
       const mrp = parseFloat(item.mrp || sellingPrice);
@@ -484,39 +499,103 @@ export async function inwardBillItems(db, { invoice_number, invoice_date, party,
       const hsn = item.hsn_code || '3004';
       const sku = item.sku || `VP-${cleanName.replace(/[^A-Za-z0-9]/g, '').slice(0, 5).toUpperCase()}`;
 
-      // Check if exact product with same batch already exists
-      const existingBatch = await tx.query(
+      // 1. Check if exact product with same batch already exists
+      let existingBatch = await tx.query(
         'SELECT * FROM products WHERE LOWER(name) = LOWER($1) AND LOWER(batch_number) = LOWER($2)',
         [cleanName, cleanBatch]
       );
 
+      // For OUTWARD or SET_EXACT, if exact batch isn't found, match existing product by name (highest stock batch)
+      // so existing data is cleanly updated/deducted rather than creating unwanted duplicates.
+      if (existingBatch.rows.length === 0 && (mode === 'OUTWARD' || mode === 'SET_EXACT')) {
+        existingBatch = await tx.query(
+          'SELECT * FROM products WHERE LOWER(name) = LOWER($1) ORDER BY stock DESC, id ASC LIMIT 1',
+          [cleanName]
+        );
+      }
+
       let productId = null;
       let prevStock = 0;
       let newStock = 0;
+      let qtyChange = 0;
+      let finalBatchNo = cleanBatch;
 
       if (existingBatch.rows.length > 0) {
-        // Update existing batch stock
         const current = existingBatch.rows[0];
         productId = current.id;
-        prevStock = Number(current.stock);
-        newStock = prevStock + totalInwardQty;
+        prevStock = Number(current.stock || 0);
 
-        const upd = await tx.query(
-          `UPDATE products SET
-            stock = $1,
-            purchase_price = $2,
-            selling_price = $3,
-            mrp = $4,
-            expiry_date = $5,
-            pack_size = $6,
-            hsn_code = $7,
-            updated_at = CURRENT_TIMESTAMP
-          WHERE id = $8 RETURNING *`,
-          [newStock, purchasePrice, sellingPrice, mrp, expDate, packSize, hsn, productId]
-        );
-        updatedProducts.push(upd.rows[0]);
+        if (mode === 'OUTWARD') {
+          newStock = Math.max(0, prevStock - totalQty);
+          qtyChange = newStock - prevStock;
+          finalBatchNo = current.batch_number || cleanBatch;
+
+          const upd = await tx.query(
+            `UPDATE products SET
+              stock = $1,
+              updated_at = CURRENT_TIMESTAMP
+            WHERE id = $2 RETURNING *`,
+            [newStock, productId]
+          );
+          updatedProducts.push(upd.rows[0]);
+        } else if (mode === 'SET_EXACT') {
+          newStock = Math.max(0, totalQty);
+          qtyChange = newStock - prevStock;
+
+          const upd = await tx.query(
+            `UPDATE products SET
+              stock = $1,
+              batch_number = $2,
+              purchase_price = $3,
+              selling_price = $4,
+              mrp = $5,
+              expiry_date = $6,
+              pack_size = $7,
+              hsn_code = $8,
+              gst_percentage = $9,
+              updated_at = CURRENT_TIMESTAMP
+            WHERE id = $10 RETURNING *`,
+            [
+              newStock,
+              cleanBatch,
+              purchasePrice > 0 ? purchasePrice : current.purchase_price,
+              sellingPrice > 0 ? sellingPrice : current.selling_price,
+              mrp > 0 ? mrp : current.mrp,
+              expDate || current.expiry_date,
+              packSize || current.pack_size,
+              hsn || current.hsn_code,
+              gst || current.gst_percentage,
+              productId,
+            ]
+          );
+          updatedProducts.push(upd.rows[0]);
+        } else {
+          // INWARD: Add stock + update batch prices/metadata
+          newStock = prevStock + totalQty;
+          qtyChange = totalQty;
+
+          const upd = await tx.query(
+            `UPDATE products SET
+              stock = $1,
+              purchase_price = $2,
+              selling_price = $3,
+              mrp = $4,
+              expiry_date = $5,
+              pack_size = $6,
+              hsn_code = $7,
+              updated_at = CURRENT_TIMESTAMP
+            WHERE id = $8 RETURNING *`,
+            [newStock, purchasePrice, sellingPrice, mrp, expDate, packSize, hsn, productId]
+          );
+          updatedProducts.push(upd.rows[0]);
+        }
       } else {
-        // Check if product exists under different batch
+        if (mode === 'OUTWARD') {
+          throw new Error(
+            `Cannot outward "${cleanName}" (Batch: ${cleanBatch}) — medicine not found in existing inventory.`
+          );
+        }
+
         const prodExisting = await tx.query(
           'SELECT * FROM products WHERE LOWER(name) = LOWER($1) LIMIT 1',
           [cleanName]
@@ -526,7 +605,8 @@ export async function inwardBillItems(db, { invoice_number, invoice_date, party,
         const manufacturer = prodExisting.rows[0]?.manufacturer || 'Vestas Pharmaceuticals';
         const rackLocation = prodExisting.rows[0]?.rack_location || 'Rack Inward';
         prevStock = 0;
-        newStock = totalInwardQty;
+        newStock = totalQty;
+        qtyChange = totalQty;
 
         const ins = await tx.query(
           `INSERT INTO products (
@@ -557,18 +637,36 @@ export async function inwardBillItems(db, { invoice_number, invoice_date, party,
 
       // Record stock movement for this batch
       const refId = invoice_number ? `BILL-${invoice_number}` : 'BILL-SCAN';
-      const reasonText = `Purchase bill inward: ${invoice_number || 'Direct Scan'} | Billed: ${qtyBilled} + Scheme Free: ${qtyFree} = ${totalInwardQty} units (Batch: ${cleanBatch}, Exp: ${expDate})`;
+      const movementType =
+        mode === 'OUTWARD'
+          ? 'OUTWARD_STOCK_DISPATCH'
+          : mode === 'SET_EXACT'
+          ? 'SET_EXACT'
+          : 'PURCHASE_BILL_INWARD';
+      const auditAction =
+        mode === 'OUTWARD'
+          ? 'BILL_IMAGE_OUTWARD'
+          : mode === 'SET_EXACT'
+          ? 'BILL_IMAGE_UPDATE'
+          : 'BILL_IMAGE_INWARD';
+      const reasonText =
+        mode === 'OUTWARD'
+          ? `Outward stock bill: ${invoice_number || 'Direct Scan'} | Dispatched: ${qtyBilled} + Free: ${qtyFree} = ${totalQty} units (Batch: ${finalBatchNo})`
+          : mode === 'SET_EXACT'
+          ? `Stock updated/edited via bill: ${invoice_number || 'Direct Scan'} | Exact stock set ${prevStock} → ${newStock} (Batch: ${finalBatchNo}, Exp: ${expDate})`
+          : `Purchase bill inward: ${invoice_number || 'Direct Scan'} | Billed: ${qtyBilled} + Scheme Free: ${qtyFree} = ${totalQty} units (Batch: ${finalBatchNo}, Exp: ${expDate})`;
 
       const mov = await tx.query(
         `INSERT INTO stock_movements (
           product_id, product_name, batch_number, movement_type, quantity_change,
           previous_stock, new_stock, unit_cost, reference_id, reason, performed_by
-        ) VALUES ($1,$2,$3,'PURCHASE_BILL_INWARD',$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
         [
           productId,
           cleanName,
-          cleanBatch,
-          totalInwardQty,
+          finalBatchNo,
+          movementType,
+          qtyChange,
           prevStock,
           newStock,
           purchasePrice,
@@ -582,10 +680,17 @@ export async function inwardBillItems(db, { invoice_number, invoice_date, party,
       // Audit log
       await tx.query(
         `INSERT INTO audit_logs (action_type, entity_type, entity_id, description, performed_by)
-         VALUES ('BILL_IMAGE_INWARD', 'PRODUCT_BATCH', $1, $2, $3)`,
+         VALUES ($1, 'PRODUCT_BATCH', $2, $3, $4)`,
         [
+          auditAction,
           String(productId),
-          `Inwarded ${totalInwardQty} units for "${cleanName}" (Batch: ${cleanBatch}, Exp: ${expDate}) via Bill ${invoice_number || 'Scan'}`,
+          `${
+            mode === 'OUTWARD'
+              ? `Outwarded ${totalQty}`
+              : mode === 'SET_EXACT'
+              ? `Updated stock (${prevStock} → ${newStock})`
+              : `Inwarded ${totalQty}`
+          } units for "${cleanName}" (Batch: ${finalBatchNo}, Exp: ${expDate}) via Bill ${invoice_number || 'Scan'}`,
           performed_by,
         ]
       );
@@ -593,6 +698,7 @@ export async function inwardBillItems(db, { invoice_number, invoice_date, party,
 
     return {
       success: true,
+      direction: mode,
       updated_batches_count: updatedProducts.length,
       updated_products: updatedProducts,
       stock_movements: stockMovements,

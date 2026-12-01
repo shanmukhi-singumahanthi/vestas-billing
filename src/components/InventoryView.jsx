@@ -95,7 +95,7 @@ export default function InventoryView({ products = [], settings = {}, onRefresh,
   const openAdjustModal = (product, defaultType = 'PURCHASE_RESTOCK') => {
     setAdjustModalProduct(product);
     setMovementType(defaultType);
-    setQuantity('');
+    setQuantity(defaultType === 'SET_EXACT' ? String(product.stock ?? '') : '');
     setPurchasePrice(product.purchase_price ?? '');
     setSellingPrice(product.selling_price ?? '');
     setMrp(product.mrp ?? '');
@@ -104,8 +104,10 @@ export default function InventoryView({ products = [], settings = {}, onRefresh,
     setReferenceId('');
     setReason(
       defaultType === 'PURCHASE_RESTOCK'
-        ? 'New supplier purchase stock received'
-        : 'Manual stock audit correction'
+        ? 'Inward stock arrival (supplier purchase / restock)'
+        : defaultType === 'MANUAL_DEDUCT'
+        ? 'Outward stock dispatch / manual deduction'
+        : 'Updated existing stock & batch details'
     );
   };
 
@@ -317,21 +319,32 @@ export default function InventoryView({ products = [], settings = {}, onRefresh,
                         {p.min_stock_level}
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <div className="inline-flex items-center gap-2">
+                        <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => openAdjustModal(p, 'PURCHASE_RESTOCK')}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition cursor-pointer"
+                            title="Add Inward Stock (+)"
                           >
-                            <PackagePlus className="w-3.5 h-3.5" />
-                            + Purchase / Restock
+                            <ArrowUpCircle className="w-3.5 h-3.5" />
+                            + Inward
                           </button>
                           <button
                             type="button"
                             onClick={() => openAdjustModal(p, 'MANUAL_DEDUCT')}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-700 font-semibold transition cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-semibold transition cursor-pointer"
+                            title="Deduct Outward Stock (-)"
                           >
-                            Correct Stock
+                            <ArrowDownCircle className="w-3.5 h-3.5 text-amber-700" />
+                            - Outward
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openAdjustModal(p, 'SET_EXACT')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-700 font-semibold transition cursor-pointer"
+                            title="Edit Existing Stock, Batch, Expiry & Prices"
+                          >
+                            Edit / Set
                           </button>
                         </div>
                       </td>
@@ -616,12 +629,12 @@ export default function InventoryView({ products = [], settings = {}, onRefresh,
                   className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white font-semibold text-slate-800 outline-none"
                 >
                   <option value="PURCHASE_RESTOCK">
-                    + Add New Purchase / Restock Arrival
+                    + Inward Stock (Purchase / Restock Arrival)
                   </option>
-                  <option value="MANUAL_ADD">+ Manual Stock Addition (Audit Gain)</option>
-                  <option value="MANUAL_DEDUCT">- Manual Stock Deduction (Correction)</option>
-                  <option value="DAMAGE_EXPIRY">- Expired / Damaged Stock Write-Off</option>
-                  <option value="SET_EXACT">= Set Exact Physical Stock Count</option>
+                  <option value="MANUAL_ADD">+ Inward Stock (Manual Addition / Audit Gain)</option>
+                  <option value="MANUAL_DEDUCT">- Outward Stock (Dispatch / Manual Deduction)</option>
+                  <option value="DAMAGE_EXPIRY">- Outward Stock (Expired / Damaged Write-Off)</option>
+                  <option value="SET_EXACT">= Edit / Update Exact Stock & Batch Details</option>
                 </select>
               </div>
 

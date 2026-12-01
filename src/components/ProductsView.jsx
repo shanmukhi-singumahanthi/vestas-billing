@@ -358,7 +358,7 @@ export default function ProductsView({ products = [], settings = {}, onRefresh, 
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-700 hover:to-sky-700 text-white text-xs font-bold shadow-xs transition cursor-pointer"
           >
             <Sparkles className="w-4 h-4 text-amber-300" />
-            Scan Bill Image (Inward Stock)
+            Scan Bill (Inward / Outward)
           </button>
           <button
             type="button"
