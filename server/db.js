@@ -154,8 +154,34 @@ export async function getDb() {
 }
 
 async function initializeSchema(db) {
-  // Fast-path check for serverless cold starts:
-  // If tables, users, settings, and products are already initialized, skip 10+ DDL/DML round-trips!
+  // Ultra-fast-path check for serverless cold starts:
+  // If core tables + latest schema columns already exist, return in 1 single query (~20ms)
+  // without running 17 redundant ALTER TABLE / CREATE INDEX DDL statements on every cold start.
+  try {
+    const ultraFast = await db.query(`
+      SELECT
+        (SELECT COUNT(*) FROM settings) AS settings_count,
+        (SELECT COUNT(*) FROM users) AS users_count,
+        (SELECT COUNT(*) FROM products) AS products_count,
+        (SELECT COUNT(*) FROM account_recovery_tokens WHERE FALSE) AS tokens_ok,
+        (SELECT is_active FROM customers LIMIT 1) AS cust_active_ok,
+        (SELECT gemini_api_key IS NOT NULL FROM settings LIMIT 1) AS gemini_col_ok,
+        (SELECT token_version FROM users LIMIT 1) AS token_ver_ok
+    `);
+    const uRow = ultraFast.rows?.[0];
+    if (
+      uRow &&
+      Number(uRow.settings_count) >= 1 &&
+      Number(uRow.users_count) >= 2 &&
+      Number(uRow.products_count) >= 1
+    ) {
+      return;
+    }
+  } catch {
+    // Either tables don't exist yet or a newer migration column is missing — fall through below
+  }
+
+  // Secondary fast-path: tables exist, apply any missing incremental columns/indexes once
   try {
     const fastCheck = await db.query(`
       SELECT
@@ -168,7 +194,7 @@ async function initializeSchema(db) {
       row &&
       Number(row.settings_count) >= 1 &&
       Number(row.users_count) >= 2 &&
-      Number(row.products_count) >= 4
+      Number(row.products_count) >= 1
     ) {
       // Ensure performance indexes and account recovery schema exist (idempotent & single round-trip)
       await db.exec(`

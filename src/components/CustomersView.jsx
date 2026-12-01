@@ -46,6 +46,8 @@ const EMPTY_CUSTOMER = {
   notes: '',
 };
 
+let cachedPendingSummaryMemory = null;
+
 export default function CustomersView({
   customers = [],
   settings = {},
@@ -61,11 +63,14 @@ export default function CustomersView({
   const [importing, setImporting] = useState(false);
 
   // Pending bills & payment tracking data
-  const [pendingSummary, setPendingSummary] = useState({
-    pendingInvoices: [],
-    customersWithDues: [],
-    recentPayments: [],
-  });
+  const [pendingSummary, setPendingSummary] = useState(
+    () =>
+      cachedPendingSummaryMemory || {
+        pendingInvoices: [],
+        customersWithDues: [],
+        recentPayments: [],
+      }
+  );
   const [loadingPending, setLoadingPending] = useState(false);
 
   // Add/Edit Modal
@@ -96,15 +101,19 @@ export default function CustomersView({
   const [feedback, setFeedback] = useState(null);
 
   const loadPendingSummary = async () => {
-    setLoadingPending(true);
+    if (!cachedPendingSummaryMemory) {
+      setLoadingPending(true);
+    }
     try {
       const data = await apiRequest('/api/payments/pending-summary');
       if (data) {
-        setPendingSummary({
+        const next = {
           pendingInvoices: data.pendingInvoices || [],
           customersWithDues: data.customersWithDues || [],
           recentPayments: data.recentPayments || [],
-        });
+        };
+        cachedPendingSummaryMemory = next;
+        setPendingSummary(next);
       }
     } catch {
       // fallback

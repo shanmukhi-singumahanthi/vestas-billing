@@ -41,13 +41,13 @@ import LoginView from './components/LoginView';
 import DashboardView from './components/DashboardView';
 import BillingView from './components/BillingView';
 import InvoiceModal, { VestasLogo } from './components/InvoiceModal';
+import InvoicesView from './components/InvoicesView';
+import ProductsView from './components/ProductsView';
+import InventoryView from './components/InventoryView';
+import CustomersView from './components/CustomersView';
+import ReportsView from './components/ReportsView';
+import SettingsView from './components/SettingsView';
 
-const InvoicesView = lazy(() => import('./components/InvoicesView'));
-const ProductsView = lazy(() => import('./components/ProductsView'));
-const InventoryView = lazy(() => import('./components/InventoryView'));
-const CustomersView = lazy(() => import('./components/CustomersView'));
-const ReportsView = lazy(() => import('./components/ReportsView'));
-const SettingsView = lazy(() => import('./components/SettingsView'));
 const SyncCenterModal = lazy(() => import('./components/SyncCenterModal'));
 const InstallAppModal = lazy(() => import('./components/InstallAppModal'));
 

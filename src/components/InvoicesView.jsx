@@ -19,6 +19,7 @@ import {
   Copy,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
+import { idbGetAll } from '../utils/offlineDb';
 import {
   formatCurrency,
   formatDateTime,
@@ -43,9 +44,11 @@ const MONTH_NAMES = [
   'December',
 ];
 
+let cachedInvoicesMemory = null;
+
 export default function InvoicesView({ settings = {}, onViewInvoice }) {
   const symbol = settings?.currency_symbol || '₹';
-  const [invoices, setInvoices] = useState([]);
+  const [invoices, setInvoices] = useState(() => cachedInvoicesMemory || []);
   const [loading, setLoading] = useState(false);
 
   // View Mode: 'list' | 'daily' | 'monthly' | 'yearly'
@@ -88,10 +91,28 @@ export default function InvoicesView({ settings = {}, onViewInvoice }) {
   const [feedback, setFeedback] = useState(null);
 
   const loadInvoices = async () => {
-    setLoading(true);
+    if (!cachedInvoicesMemory || cachedInvoicesMemory.length === 0) {
+      try {
+        const localInvs = await idbGetAll('invoices');
+        if (localInvs && localInvs.length > 0) {
+          const sorted = [...localInvs].sort(
+            (a, b) => new Date(b.created_at) - new Date(a.created_at)
+          );
+          cachedInvoicesMemory = sorted;
+          setInvoices(sorted);
+        } else {
+          setLoading(true);
+        }
+      } catch {
+        setLoading(true);
+      }
+    }
     try {
       const data = await apiRequest('/api/invoices');
-      setInvoices(data || []);
+      if (data) {
+        cachedInvoicesMemory = data;
+        setInvoices(data);
+      }
     } catch {
       // ignore
     } finally {

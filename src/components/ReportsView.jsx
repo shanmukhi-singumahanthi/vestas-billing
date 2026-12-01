@@ -18,14 +18,16 @@ import {
   exportReportPDF,
 } from '../utils/exportAndPdf';
 
+const cachedReportsByRange = new Map();
+
 export default function ReportsView({ settings = {} }) {
   const symbol = settings?.currency_symbol || '₹';
   const [reportTab, setReportTab] = useState('sales'); // 'sales' | 'product' | 'profit' | 'stock' | 'expiry' | 'customer'
-  const [datePreset, setDatePreset] = useState('month'); // 'today' | 'week' | 'month' | 'all' | 'custom'
+  const [datePreset, setDatePreset] = useState('all'); // 'today' | 'week' | 'month' | 'all' | 'custom'
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
 
-  const [reportData, setReportData] = useState(null);
+  const [reportData, setReportData] = useState(() => cachedReportsByRange.get('|') || null);
   const [loading, setLoading] = useState(false);
 
   const applyPreset = (preset) => {
@@ -75,14 +77,22 @@ export default function ReportsView({ settings = {} }) {
   }, []);
 
   useEffect(() => {
+    const cacheKey = `${dateFrom}|${dateTo}`;
+    const cached = cachedReportsByRange.get(cacheKey);
+    if (cached) {
+      setReportData(cached);
+    }
     const fetchReports = async () => {
-      setLoading(true);
+      if (!cached) setLoading(true);
       try {
         const params = new URLSearchParams();
         if (dateFrom) params.set('from', dateFrom);
         if (dateTo) params.set('to', dateTo);
         const data = await apiRequest(`/api/reports?${params.toString()}`);
-        setReportData(data);
+        if (data) {
+          cachedReportsByRange.set(cacheKey, data);
+          setReportData(data);
+        }
       } catch {
         // ignore
       } finally {

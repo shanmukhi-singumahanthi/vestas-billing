@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vestas-pharma-offline-v13';
+const CACHE_NAME = 'vestas-pharma-offline-v14';
 const CORE_ASSETS = [
   '/',
   '/index.html',
@@ -44,6 +44,24 @@ self.addEventListener('fetch', (event) => {
   // API requests are handled by the IndexedDB Offline-First Engine in src/utils/offlineDb.js
   if (url.pathname.startsWith('/api/')) return;
 
+  // Content-hashed Vite JS/CSS assets are immutable: serve Cache-First for instant <5ms load!
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.match(request).then((cached) => {
+        if (cached) return cached;
+        return fetch(request).then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const clone = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          }
+          return networkResponse;
+        });
+      })
+    );
+    return;
+  }
+
+  // HTML & root navigation stay Network-First so new deployments are always picked up immediately
   event.respondWith(
     fetch(request)
       .then((networkResponse) => {
