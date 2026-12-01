@@ -18,13 +18,12 @@ import { apiRequest } from '../utils/api';
 import { formatCurrency } from '../utils/exportAndPdf';
 
 export default function BillScannerModal({ onClose, onStockUpdated, settings = {} }) {
-  const [selectedImage, setSelectedImage] = useState(null);
+  const [selectedFileData, setSelectedFileData] = useState(null); // { dataUrl, mimeType, fileName, isPdf }
   const [imagePreview, setImagePreview] = useState(null);
+  const [isDragging, setIsDragging] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
-  const [geminiKey, setGeminiKey] = useState(localStorage.getItem('vestas_gemini_api_key') || '');
-  const [showKeyInput, setShowKeyInput] = useState(false);
 
   // Extracted Bill State
   const [invoiceNumber, setInvoiceNumber] = useState('');
@@ -40,95 +39,164 @@ export default function BillScannerModal({ onClose, onStockUpdated, settings = {
   const fileInputRef = useRef(null);
   const cameraInputRef = useRef(null);
 
-  const handleImageSelect = (e) => {
-    const file = e.target.files?.[0];
+  // Compress & normalize any large photo (JPEG/JPG/PNG/WEBP/BMP/GIF) so mobile 5-15MB photos never fail upload limits
+  const optimizeImageForOcr = (rawDataUrl, file) =>
+    new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const MAX_DIM = 1800;
+          let { width, height } = img;
+          if (width > MAX_DIM || height > MAX_DIM) {
+            const scale = MAX_DIM / Math.max(width, height);
+            width = Math.round(width * scale);
+            height = Math.round(height * scale);
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          const optimizedDataUrl = canvas.toDataURL('image/jpeg', 0.86);
+          resolve({
+            dataUrl: optimizedDataUrl,
+            mimeType: 'image/jpeg',
+            fileName: file.name || 'bill.jpg',
+            isPdf: false,
+          });
+        } catch {
+          resolve({
+            dataUrl: rawDataUrl,
+            mimeType: file.type === 'image/jpg' ? 'image/jpeg' : file.type || 'image/jpeg',
+            fileName: file.name || 'bill.jpg',
+            isPdf: false,
+          });
+        }
+      };
+      img.onerror = () => {
+        // Formats like HEIC/TIFF that browser <img> cannot decode directly are passed raw to Gemini Vision backend
+        resolve({
+          dataUrl: rawDataUrl,
+          mimeType: file.type === 'image/jpg' ? 'image/jpeg' : file.type || 'image/jpeg',
+          fileName: file.name || 'bill',
+          isPdf: false,
+        });
+      };
+      img.src = rawDataUrl;
+    });
+
+  const processSelectedFile = (file) => {
     if (!file) return;
     setFeedback(null);
 
+    const lowerName = (file.name || '').toLowerCase();
+    const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf');
+
     const reader = new FileReader();
-    reader.onload = (ev) => {
-      const dataUrl = ev.target.result;
-      setSelectedImage(dataUrl);
-      setImagePreview(dataUrl);
-      // Automatically trigger analysis once image is selected
-      performBillScan(dataUrl);
+    reader.onload = async (ev) => {
+      const rawDataUrl = ev.target.result;
+      if (isPdf) {
+        const pdfPayload = {
+          dataUrl: rawDataUrl,
+          mimeType: 'application/pdf',
+          fileName: file.name || 'bill.pdf',
+          isPdf: true,
+        };
+        setSelectedFileData(pdfPayload);
+        setImagePreview(null);
+        performBillScan(pdfPayload);
+      } else {
+        const optimized = await optimizeImageForOcr(rawDataUrl, file);
+        setSelectedFileData(optimized);
+        setImagePreview(optimized.dataUrl);
+        performBillScan(optimized);
+      }
+    };
+    reader.onerror = () => {
+      setFeedback({ type: 'error', text: 'Failed to read the selected bill file. Please try again.' });
     };
     reader.readAsDataURL(file);
   };
 
-  const performBillScan = async (imgData) => {
+  const handleImageSelect = (e) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      processSelectedFile(file);
+    }
+    // Reset input so re-selecting the same file always triggers onChange
+    e.target.value = '';
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      processSelectedFile(file);
+    }
+  };
+
+  const performBillScan = async (filePayload) => {
+    if (!filePayload?.dataUrl) return;
     setIsScanning(true);
     setFeedback({
       type: 'info',
-      text: 'Analyzing bill image using OCR & intelligent pharmaceutical line item detection...',
+      text: `Scanning ${filePayload.fileName || 'bill'} using backend AI Vision OCR (all image & PDF formats supported)...`,
     });
 
     try {
       const response = await apiRequest('/api/inventory/scan-bill-image', {
         method: 'POST',
         body: JSON.stringify({
-          image: imgData,
-          apiKey: geminiKey.trim(),
+          image: filePayload.dataUrl,
+          mimeType: filePayload.mimeType,
+          fileName: filePayload.fileName,
         }),
       });
 
-      setInvoiceNumber(response.invoice_number || 'DRV0211');
+      setInvoiceNumber(response.invoice_number || '');
       setInvoiceDate(response.invoice_date || new Date().toISOString().split('T')[0]);
-      setPartyName(response.party_name || 'GOPALAKRISHNAMEDICAL ST[AGENC]');
-      setPartyAddress(response.party_address || 'kutumbarao street, Vijayawada');
-      setPartyPhone(response.party_phone || '08662562640');
-      setPartyGstin(response.party_gstin || '37AADPY7820R1ZQ');
-      setPartyDl(response.party_dl || '20b-141  21b-141');
+      setPartyName(response.party_name || '');
+      setPartyAddress(response.party_address || '');
+      setPartyPhone(response.party_phone || '');
+      setPartyGstin(response.party_gstin || '');
+      setPartyDl(response.party_dl || '');
 
       const items = (response.items || []).map((it, idx) => ({
         id: idx + 1,
-        product_name: it.product_name || 'FLUPIKEM-P',
-        batch_number: it.batch_number || 'ASKT-26339',
+        product_name: it.product_name || '',
+        batch_number: it.batch_number || '',
         expiry_date: it.expiry_date || '2028-03-31',
-        pack_size: it.packing || it.pack_size || '10*10',
-        hsn_code: it.hsn_code || '185',
-        quantity: it.quantity ?? 50,
-        free_quantity: it.free_quantity ?? 50,
-        purchase_price: it.purchase_price ?? 147.00,
-        selling_price: it.selling_price ?? it.ptr ?? 163.00,
-        mrp: it.mrp ?? 215.00,
-        gst_percentage: it.gst_percentage ?? 5.0,
+        pack_size: it.packing || it.pack_size || '1*10',
+        hsn_code: it.hsn_code || '3004',
+        quantity: it.quantity ?? 1,
+        free_quantity: it.free_quantity ?? 0,
+        purchase_price: it.purchase_price ?? 0,
+        selling_price: it.selling_price ?? it.ptr ?? it.purchase_price ?? 0,
+        mrp: it.mrp ?? it.selling_price ?? 0,
+        gst_percentage: it.gst_percentage ?? 12.0,
       }));
 
       setBillItems(items);
       setHasScanned(true);
-      setFeedback({
-        type: 'success',
-        text: `Detected ${items.length} medicine(s) from the bill! Verify quantities and batch numbers below before saving.`,
-      });
+      if (items.length > 0) {
+        setFeedback({
+          type: 'success',
+          text: `Detected ${items.length} medicine(s) from ${filePayload.fileName || 'bill'}! Verify quantities and batch numbers below before saving.`,
+        });
+      } else {
+        setFeedback({
+          type: 'error',
+          text: 'Could not detect clear medicine rows from this file. Please try a clearer photo/PDF or click "+ Add Item" below.',
+        });
+      }
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: `Analysis error: ${err.message}. You can still manually enter or verify medicine batches below.`,
+        text: `Scan error: ${err.message}. You can retry with a clearer photo/PDF or click "+ Add Item" below.`,
       });
-      // Fallback pre-fill with the uploaded bill format
-      setInvoiceNumber('DRV0211');
-      setInvoiceDate(new Date().toISOString().split('T')[0]);
-      setPartyName('GOPALAKRISHNAMEDICAL ST[AGENC]');
-      setPartyPhone('08662562640');
-      setPartyGstin('37AADPY7820R1ZQ');
-      setPartyDl('20b-141  21b-141');
-      setBillItems([
-        {
-          id: 1,
-          product_name: 'FLUPIKEM-P',
-          batch_number: 'ASKT-26339',
-          expiry_date: '2028-03-31',
-          pack_size: '10*10',
-          hsn_code: '185',
-          quantity: 50,
-          free_quantity: 50,
-          purchase_price: 147.00,
-          selling_price: 163.00,
-          mrp: 215.00,
-          gst_percentage: 5.0,
-        },
-      ]);
       setHasScanned(true);
     } finally {
       setIsScanning(false);
@@ -276,14 +344,14 @@ export default function BillScannerModal({ onClose, onStockUpdated, settings = {
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*,.pdf"
+                accept="image/*,.jpg,.jpeg,.jpe,.jfif,.png,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,.avif,.pdf,application/pdf"
                 onChange={handleImageSelect}
                 className="hidden"
               />
               <input
                 ref={cameraInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/*,.jpg,.jpeg,.png,.webp,.heic"
                 capture="environment"
                 onChange={handleImageSelect}
                 className="hidden"
@@ -291,25 +359,49 @@ export default function BillScannerModal({ onClose, onStockUpdated, settings = {
 
               <div
                 onClick={() => fileInputRef.current?.click()}
-                className="border-2 border-dashed border-sky-300 hover:border-sky-500 bg-sky-50/50 hover:bg-sky-50 rounded-2xl p-5 text-center cursor-pointer transition flex flex-col items-center justify-center min-h-[160px]"
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragging(true);
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={handleDrop}
+                className={`border-2 border-dashed rounded-2xl p-5 text-center cursor-pointer transition flex flex-col items-center justify-center min-h-[170px] ${
+                  isDragging
+                    ? 'border-sky-600 bg-sky-100/70'
+                    : 'border-sky-300 hover:border-sky-500 bg-sky-50/50 hover:bg-sky-50'
+                }`}
               >
-                {imagePreview ? (
+                {selectedFileData?.isPdf ? (
+                  <div className="space-y-2 w-full flex flex-col items-center">
+                    <div className="w-14 h-14 rounded-2xl bg-red-50 border border-red-200 flex items-center justify-center">
+                      <FileText className="w-7 h-7 text-red-600" />
+                    </div>
+                    <p className="text-xs font-bold text-slate-900 truncate max-w-full px-2">
+                      {selectedFileData.fileName}
+                    </p>
+                    <p className="text-[11px] font-semibold text-sky-700">
+                      PDF Bill Loaded — Click to upload another
+                    </p>
+                  </div>
+                ) : imagePreview ? (
                   <div className="space-y-2 w-full">
                     <img
                       src={imagePreview}
                       alt="Bill preview"
                       className="max-h-32 mx-auto rounded-lg object-contain shadow-xs border border-slate-200"
                     />
-                    <p className="text-[11px] font-semibold text-sky-700">Click to change bill photo</p>
+                    <p className="text-[11px] font-semibold text-sky-700 truncate px-2">
+                      {selectedFileData?.fileName || 'Bill loaded'} — Click to change
+                    </p>
                   </div>
                 ) : (
                   <>
                     <Upload className="w-8 h-8 text-sky-600 mb-2" />
                     <span className="text-xs font-bold text-slate-800">
-                      Upload Bill Image / PDF
+                      Upload Any Bill Image or PDF
                     </span>
                     <span className="text-[11px] text-slate-500 mt-1">
-                      Drag & drop or browse from gallery (JPEG, PNG)
+                      Drag & drop or browse — supports JPG, JPEG, PNG, WEBP, HEIC, BMP, TIFF & PDF
                     </span>
                   </>
                 )}
@@ -324,11 +416,11 @@ export default function BillScannerModal({ onClose, onStockUpdated, settings = {
                   <Camera className="w-4 h-4 text-sky-600" />
                   Take Photo (Camera)
                 </button>
-                {imagePreview && (
+                {selectedFileData && (
                   <button
                     type="button"
                     disabled={isScanning}
-                    onClick={() => performBillScan(imagePreview)}
+                    onClick={() => performBillScan(selectedFileData)}
                     className="inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-2xs transition cursor-pointer disabled:opacity-50"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
@@ -337,35 +429,9 @@ export default function BillScannerModal({ onClose, onStockUpdated, settings = {
                 )}
               </div>
 
-              {/* Gemini Vision API Key Option */}
-              <div className="pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setShowKeyInput(!showKeyInput)}
-                  className="text-[11px] text-slate-500 hover:text-sky-700 font-medium underline cursor-pointer"
-                >
-                  {showKeyInput ? 'Hide Gemini OCR settings' : 'Configure Gemini Vision API (Optional for 100% precision)'}
-                </button>
-                {showKeyInput && (
-                  <div className="mt-2 space-y-1 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
-                    <label className="text-[10px] font-semibold text-slate-600 uppercase">
-                      Gemini API Key
-                    </label>
-                    <input
-                      type="password"
-                      value={geminiKey}
-                      onChange={(e) => {
-                        setGeminiKey(e.target.value);
-                        localStorage.setItem('vestas_gemini_api_key', e.target.value);
-                      }}
-                      placeholder="AIzaSy..."
-                      className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none"
-                    />
-                    <p className="text-[10px] text-slate-400">
-                      When provided, uses Google Gemini Vision to read skewed or handwritten pharmacy bills.
-                    </p>
-                  </div>
-                )}
+              <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 flex items-center gap-2">
+                <Sparkles className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>AI Vision OCR active automatically on backend across all devices.</span>
               </div>
             </div>
 

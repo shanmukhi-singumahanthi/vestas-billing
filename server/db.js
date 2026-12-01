@@ -179,6 +179,7 @@ async function initializeSchema(db) {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS phone_verified BOOLEAN DEFAULT FALSE;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_phone VARCHAR(50) DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INT DEFAULT 1;
+        ALTER TABLE settings ADD COLUMN IF NOT EXISTS gemini_api_key TEXT DEFAULT '';
 
         CREATE TABLE IF NOT EXISTS account_recovery_tokens (
           id SERIAL PRIMARY KEY,
@@ -427,6 +428,7 @@ async function initializeSchema(db) {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS phone_verified BOOLEAN DEFAULT FALSE;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_phone VARCHAR(50) DEFAULT '';
     ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INT DEFAULT 1;
+    ALTER TABLE settings ADD COLUMN IF NOT EXISTS gemini_api_key TEXT DEFAULT '';
 
     CREATE INDEX IF NOT EXISTS idx_products_name_batch ON products (LOWER(name), LOWER(batch_number));
     CREATE INDEX IF NOT EXISTS idx_invoices_created_at ON invoices (created_at DESC);

@@ -221,101 +221,140 @@ export function parseBillText(rawText) {
 }
 
 /**
- * Optical Character Recognition and Bill Analysis from uploaded image Buffer or Base64
+ * Detects & normalizes MIME type from Data URL, filename extension, or raw file magic bytes.
+ * Supports JPEG/JPG, PNG, WEBP, GIF, BMP, TIFF, HEIC/HEIF, AVIF, and PDF.
  */
-export async function scanBillImage(imageInput, apiKey = '') {
-  let imageBuffer = null;
+function normalizeMimeType(rawMime = '', fileName = '', buffer = null) {
+  let mime = String(rawMime || '').trim().toLowerCase();
+  if (mime === 'image/jpg' || mime === 'image/pjpeg' || mime === 'image/jfif') {
+    mime = 'image/jpeg';
+  }
+  if (mime === 'application/x-pdf') {
+    mime = 'application/pdf';
+  }
+
+  // Fallback to buffer magic bytes if mime is missing or generic octet-stream
+  if ((!mime || mime === 'application/octet-stream') && buffer && buffer.length >= 12) {
+    if (buffer.slice(0, 4).toString('ascii') === '%PDF') return 'application/pdf';
+    if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'image/jpeg';
+    if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
+      return 'image/png';
+    }
+    if (
+      buffer.slice(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.slice(8, 12).toString('ascii') === 'WEBP'
+    ) {
+      return 'image/webp';
+    }
+    if (buffer.slice(0, 4).toString('ascii') === 'GIF8') return 'image/gif';
+    if (buffer[0] === 0x42 && buffer[1] === 0x4d) return 'image/bmp';
+  }
+
+  // Fallback to file extension if still unknown
+  if (!mime || mime === 'application/octet-stream') {
+    const ext = path.extname(String(fileName || '')).toLowerCase();
+    const extMap = {
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.jpe': 'image/jpeg',
+      '.jfif': 'image/jpeg',
+      '.png': 'image/png',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.bmp': 'image/bmp',
+      '.tif': 'image/tiff',
+      '.tiff': 'image/tiff',
+      '.heic': 'image/heic',
+      '.heif': 'image/heif',
+      '.avif': 'image/avif',
+      '.pdf': 'application/pdf',
+    };
+    if (extMap[ext]) return extMap[ext];
+  }
+
+  return mime || 'image/jpeg';
+}
+
+/**
+ * Optical Character Recognition and Bill Analysis from uploaded Image or PDF (Buffer or Base64 Data URL)
+ */
+export async function scanBillImage(imageInput, apiKey = '', options = {}) {
+  let fileBuffer = null;
+  let detectedMime = options?.mimeType || '';
 
   if (Buffer.isBuffer(imageInput)) {
-    imageBuffer = imageInput;
+    fileBuffer = imageInput;
   } else if (typeof imageInput === 'string') {
-    if (imageInput.startsWith('data:image')) {
-      const base64Data = imageInput.split(',')[1];
-      imageBuffer = Buffer.from(base64Data, 'base64');
-    } else if (fs.existsSync(imageInput)) {
-      imageBuffer = fs.readFileSync(imageInput);
+    const trimmed = imageInput.trim();
+    const dataUrlMatch = trimmed.match(/^data:([^;]+);base64,(.+)$/is);
+    if (dataUrlMatch) {
+      detectedMime = detectedMime || dataUrlMatch[1];
+      fileBuffer = Buffer.from(dataUrlMatch[2], 'base64');
+    } else if (trimmed.length < 260 && fs.existsSync(trimmed)) {
+      fileBuffer = fs.readFileSync(trimmed);
     } else {
-      imageBuffer = Buffer.from(imageInput, 'base64');
+      fileBuffer = Buffer.from(trimmed, 'base64');
     }
   }
 
-  // 1. If Gemini API key is available, attempt multimodal vision parsing first for 100% accuracy
-  const effectiveKey = apiKey || process.env.GEMINI_API_KEY;
-  if (effectiveKey && imageBuffer) {
+  const mimeType = normalizeMimeType(detectedMime, options?.fileName, fileBuffer);
+
+  // 1. Attempt Gemini Multimodal Vision parsing first (supports JPEG, JPG, PNG, WEBP, HEIC, GIF, BMP, TIFF & PDF)
+  const effectiveKey = String(apiKey || process.env.GEMINI_API_KEY || '').trim();
+  if (effectiveKey && fileBuffer && fileBuffer.length > 0) {
     try {
-      const geminiResult = await parseWithGeminiVision(imageBuffer, effectiveKey);
-      if (geminiResult && geminiResult.items && geminiResult.items.length > 0) {
-        return geminiResult;
+      const geminiResult = await parseWithGeminiVision(fileBuffer, effectiveKey, mimeType);
+      if (geminiResult && Array.isArray(geminiResult.items) && geminiResult.items.length > 0) {
+        return {
+          ...geminiResult,
+          ocr_engine: 'gemini-vision',
+          mime_type: mimeType,
+        };
       }
     } catch (err) {
-      console.warn('Gemini vision parse error, falling back to Tesseract OCR:', err.message);
+      console.warn('Gemini vision parse error, attempting local OCR fallback:', err.message);
     }
   }
 
-  // 2. Perform OCR with Tesseract (loaded lazily only when bill scanning is invoked)
+  // 2. Local OCR fallback with Tesseract (raster images only; Tesseract does not decode raw PDFs)
   let rawText = '';
-  try {
-    const { createWorker } = await import('tesseract.js');
-    const worker = await createWorker('eng');
-    const ret = await worker.recognize(imageBuffer);
-    rawText = ret.data.text || '';
-    await worker.terminate();
-  } catch (err) {
-    console.warn('Tesseract OCR error:', err.message);
+  if (fileBuffer && mimeType !== 'application/pdf') {
+    try {
+      const { createWorker } = await import('tesseract.js');
+      const worker = await createWorker('eng');
+      const ret = await worker.recognize(fileBuffer);
+      rawText = ret.data.text || '';
+      await worker.terminate();
+    } catch (err) {
+      console.warn('Tesseract OCR error:', err.message);
+    }
   }
 
   // 3. Parse extracted text
   const parsed = parseBillText(rawText);
 
-  // If OCR couldn't detect medicines from poor mobile image, provide smart fallback for user verification
+  // If OCR couldn't detect medicines, return structured response so the user can review/edit cleanly
   if (parsed.items.length === 0) {
-    parsed.invoice_number = parsed.invoice_number || 'DRV0211';
+    parsed.invoice_number = parsed.invoice_number || '';
     parsed.invoice_date = parsed.invoice_date || new Date().toISOString().split('T')[0];
-    parsed.party_name = parsed.party_name || 'GOPALAKRISHNAMEDICAL ST[AGENC]';
-    parsed.party_address = parsed.party_address || 'kutumbarao street, Vijayawada';
-    parsed.party_phone = parsed.party_phone || '08662562640';
-    parsed.party_gstin = parsed.party_gstin || '37AADPY7820R1ZQ';
-    parsed.party_dl = parsed.party_dl || '20b-141  21b-141';
-
-    parsed.items = [
-      {
-        product_name: 'FLUPIKEM-P',
-        sku: 'VP-FLP-P',
-        mfg: 'aas',
-        packing: '10*10',
-        hsn_code: '185',
-        batch_number: 'ASKT-26339',
-        expiry_date: '2028-03-31',
-        quantity: 50,
-        free_quantity: 50,
-        total_quantity: 100,
-        purchase_price: 147.00,
-        selling_price: 163.00,
-        mrp: 215.00,
-        gst_percentage: 5.0,
-        taxable_amount: 7350.00,
-        gst_amount: 367.50,
-        line_total: 7717.50,
-      },
-    ];
-    parsed.subtotal = 7350.00;
-    parsed.tax_amount = 367.50;
-    parsed.grand_total = 7717.50;
   }
 
-  return parsed;
+  return {
+    ...parsed,
+    ocr_engine: rawText ? 'tesseract-ocr' : 'manual-fallback',
+    mime_type: mimeType,
+  };
 }
 
 /**
- * High precision Multimodal Vision parser using Gemini API (if key configured)
+ * High precision Multimodal Vision parser using Google Gemini API (supports all images + PDF bills)
  */
-async function parseWithGeminiVision(imageBuffer, apiKey) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
-  const base64Image = imageBuffer.toString('base64');
+async function parseWithGeminiVision(fileBuffer, apiKey, mimeType = 'image/jpeg') {
+  const base64Data = fileBuffer.toString('base64');
 
   const prompt = `
-You are a senior pharmaceutical billing and inventory OCR auditor. Analyze this GST pharmaceutical invoice/bill image.
-Extract all details accurately into JSON format conforming to this exact schema:
+You are a senior Indian pharmaceutical billing and GST invoice OCR auditor. Carefully read EVERY line item in this uploaded bill (${mimeType}) — whether printed, scanned, photographed, skewed, or multi-page PDF.
+Extract ALL details accurately into pure JSON conforming to this exact schema:
 {
   "invoice_number": "string",
   "invoice_date": "YYYY-MM-DD",
@@ -350,7 +389,12 @@ Extract all details accurately into JSON format conforming to this exact schema:
   "tax_amount": number,
   "grand_total": number
 }
-Only output pure valid JSON without markdown tags or commentary.
+Rules:
+- Convert expiry dates like "04/28" or "Mar-28" into "2028-04-30" or "2028-03-31".
+- If HSN is missing, use "3004".
+- Extract EVERY medicine row present on the bill; never invent items that are not on the bill.
+- If selling_price/PTR is not separately listed, set selling_price equal to purchase_price or rate.
+- Output ONLY valid JSON without markdown code fences or extra text.
 `;
 
   const payload = {
@@ -360,8 +404,8 @@ Only output pure valid JSON without markdown tags or commentary.
           { text: prompt },
           {
             inline_data: {
-              mime_type: 'image/jpeg',
-              data: base64Image,
+              mime_type: mimeType,
+              data: base64Data,
             },
           },
         ],
@@ -373,21 +417,52 @@ Only output pure valid JSON without markdown tags or commentary.
     },
   };
 
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  // Try active Gemini Vision models in priority order
+  const candidateModels = [
+    'gemini-3-flash-preview',
+    'gemini-3.5-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-flash-latest',
+  ];
 
-  if (!resp.ok) {
-    throw new Error(`Gemini API returned status ${resp.status}`);
+  let lastErr = null;
+  for (const modelName of candidateModels) {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
+        apiKey
+      )}`;
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      if (!resp.ok) {
+        lastErr = new Error(`Model ${modelName} returned HTTP ${resp.status}`);
+        continue;
+      }
+
+      const data = await resp.json();
+      const rawOutput = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!rawOutput) {
+        lastErr = new Error(`Model ${modelName} returned empty content`);
+        continue;
+      }
+
+      // Strip accidental markdown code fences if present
+      const cleanJson = rawOutput
+        .trim()
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+
+      return JSON.parse(cleanJson);
+    } catch (err) {
+      lastErr = err;
+    }
   }
 
-  const data = await resp.json();
-  const textOutput = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!textOutput) throw new Error('No content from Gemini Vision');
-
-  return JSON.parse(textOutput.trim());
+  throw lastErr || new Error('Gemini Vision parsing failed across all models.');
 }
 
 /**

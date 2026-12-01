@@ -264,17 +264,40 @@ app.post('/api/catalog/reset-official', authenticateToken, requireOwner, async (
   }
 });
 
-// Smart Bill Image OCR Scanner
+// Smart Bill Image & PDF OCR Scanner (Backend-Managed AI Vision Key — Accepts All Image Formats & PDFs)
 app.post('/api/inventory/scan-bill-image', authenticateToken, async (req, res) => {
   try {
-    const { image, apiKey } = req.body || {};
+    const { image, mimeType, fileName } = req.body || {};
     if (!image) {
-      return res.status(400).json({ error: 'Image data (base64) is required.' });
+      return res.status(400).json({ error: 'Bill image or PDF data (base64) is required.' });
     }
-    const parsed = await scanBillImage(image, apiKey);
+    const db = await getDb();
+    let backendApiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!backendApiKey) {
+      const sRes = await db.query('SELECT gemini_api_key FROM settings WHERE id = 1');
+      backendApiKey = (sRes.rows?.[0]?.gemini_api_key || '').trim();
+    }
+    const parsed = await scanBillImage(image, backendApiKey, { mimeType, fileName });
     res.json(parsed);
   } catch (err) {
     console.error('Scan bill error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Owner-Only Backend OCR Engine Key Configuration (Stored Privately in Cloud DB — Never Returned to Frontend)
+app.put('/api/inventory/ocr-config', authenticateToken, requireOwner, async (req, res) => {
+  try {
+    const cleanKey = String(req.body?.apiKey || '').trim();
+    if (!cleanKey) {
+      return res.status(400).json({ error: 'Valid backend OCR API key is required.' });
+    }
+    const db = await getDb();
+    await db.query('UPDATE settings SET gemini_api_key = $1, updated_at = CURRENT_TIMESTAMP WHERE id = 1', [
+      cleanKey,
+    ]);
+    res.json({ success: true, configured: true });
+  } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
@@ -1463,7 +1486,9 @@ app.get('/api/settings', authenticateToken, async (req, res) => {
   try {
     const db = await getDb();
     const result = await db.query('SELECT * FROM settings WHERE id = 1');
-    res.json(result.rows[0] || {});
+    const row = result.rows[0] ? { ...result.rows[0] } : {};
+    delete row.gemini_api_key;
+    res.json(row);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1542,7 +1567,9 @@ app.put('/api/settings', authenticateToken, requireOwner, async (req, res) => {
       [req.user.fullName || req.user.username]
     );
 
-    res.json(result.rows[0]);
+    const safeSettings = result.rows[0] ? { ...result.rows[0] } : {};
+    delete safeSettings.gemini_api_key;
+    res.json(safeSettings);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -3755,7 +3782,7 @@ app.get('/api/backup', authenticateToken, requireOwner, async (req, res) => {
       db.query('SELECT * FROM customer_payments ORDER BY id ASC'),
       db.query('SELECT * FROM audit_logs ORDER BY id ASC'),
     ]);
-    const settings = settingsRes.rows;
+    const settings = settingsRes.rows.map(({ gemini_api_key, ...rest }) => rest);
     const products = productsRes.rows;
     const customers = customersRes.rows;
     const invoices = invoicesRes.rows;
