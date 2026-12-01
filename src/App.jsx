@@ -348,9 +348,9 @@ export default function App() {
       ];
 
   return (
-    <div className="min-h-dvh pharma-app-bg flex flex-col lg:pl-64 pb-16 lg:pb-0">
+    <div className="min-h-dvh pharma-app-bg flex flex-col lg:pl-64 pb-16 lg:pb-0 print:p-0 print:pl-0 print:bg-white print:min-h-0">
       {/* Mobile Header */}
-      <div className="lg:hidden bg-white/95 backdrop-blur-md border-b border-slate-200 px-3 py-2.5 flex items-center justify-between sticky top-0 z-30 shadow-2xs">
+      <div className="lg:hidden bg-white/95 backdrop-blur-md border-b border-slate-200 px-3 py-2.5 flex items-center justify-between sticky top-0 z-30 shadow-2xs no-print">
         <div className="flex items-center gap-2">
           <VestasLogo logoUrl={settings.logo_url} size="sm" variant="full" />
         </div>
@@ -401,7 +401,7 @@ export default function App() {
 
       {/* Sidebar Navigation (Viewport-Fixed Left Taskbar on Desktop & App, Slide Drawer on Mobile) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-72 max-w-[82vw] h-dvh bg-white/98 backdrop-blur-md border-r border-slate-200/90 flex flex-col transition-transform duration-200 lg:translate-x-0 lg:w-64 shadow-xs overflow-hidden ${
+        className={`no-print fixed inset-y-0 left-0 z-40 w-72 max-w-[82vw] h-dvh bg-white/98 backdrop-blur-md border-r border-slate-200/90 flex flex-col transition-transform duration-200 lg:translate-x-0 lg:w-64 shadow-xs overflow-hidden ${
           mobileMenuOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
         }`}
       >
@@ -535,7 +535,7 @@ export default function App() {
       </aside>
 
       {/* Main Content Area (Native Window Scrolling on Right Panel for Accurate Mouse Wheel Control) */}
-      <div className="flex-1 flex flex-col min-w-0 min-h-dvh">
+      <div className="no-print flex-1 flex flex-col min-w-0 min-h-dvh">
         {/* Top Desktop Bar */}
         <header className="bg-white/95 backdrop-blur-md border-b border-slate-200/90 px-3 sm:px-6 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2.5 sticky top-0 z-20 shadow-2xs">
           <div className="min-w-0">
@@ -712,7 +712,7 @@ export default function App() {
       </div>
 
       {/* Mobile Bottom Thumb-Friendly Navigation Bar */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-1.5 py-1 flex items-center justify-around shadow-lg safe-area-bottom">
+      <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-1.5 py-1 flex items-center justify-around shadow-lg safe-area-bottom">
         {mobileBottomItems.map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;

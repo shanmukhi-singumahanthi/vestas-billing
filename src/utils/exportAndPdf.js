@@ -201,9 +201,14 @@ export async function downloadInvoicePDF(invoice, settings = {}, format = 'A4') 
     format: 'a4',
   });
 
+  // Clean Centered A4 Outer Border Frame
+  doc.setDrawColor(30, 41, 59);
+  doc.setLineWidth(0.5);
+  doc.rect(8, 8, 194, 281);
+
   // Top Accent Header Bar
   doc.setFillColor(2, 132, 199); // Sky-600 Blue
-  doc.rect(0, 0, 210, 3.5, 'F');
+  doc.rect(8, 8, 194, 3, 'F');
 
   // Official Vestas Pharmaceuticals Lockup (Double Inverted Red & Grey Triangles over "vestas PHARMACEUTICALS")
   // Lower Slate-Grey Inverted Triangle above "tas"

@@ -58,30 +58,82 @@
   }
 }
 
-/* Dedicated Print Styles for Physical Printers (A4 & Thermal 80mm) */
+/* Dedicated Print Styles for Physical Printers (A4 Portrait, A4 Landscape 2-Copy & Thermal 80mm) */
 @media print {
-  body * {
-    visibility: hidden !important;
-  }
-
-  #printable-invoice-area,
-  #printable-invoice-area * {
-    visibility: visible !important;
-  }
-
-  #printable-invoice-area {
-    position: absolute !important;
-    left: 0 !important;
-    top: 0 !important;
-    width: 100% !important;
+  html,
+  body {
     margin: 0 !important;
     padding: 0 !important;
-    box-shadow: none !important;
-    border: none !important;
     background: #ffffff !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   .no-print {
     display: none !important;
+  }
+
+  .invoice-print-backdrop {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    height: auto !important;
+    max-height: none !important;
+    backdrop-filter: none !important;
+  }
+
+  .invoice-print-dialog {
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    display: block !important;
+  }
+
+  .invoice-print-scroll {
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    display: flex !important;
+    justify-content: center !important;
+    align-items: flex-start !important;
+    width: 100% !important;
+  }
+
+  #printable-invoice-area {
+    margin: 0 auto !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    box-sizing: border-box !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  #printable-invoice-area.print-a4-portrait {
+    width: 196mm !important;
+    max-width: 196mm !important;
+  }
+
+  #printable-invoice-area.print-a4-landscape {
+    width: 285mm !important;
+    max-width: 285mm !important;
+  }
+
+  #printable-invoice-area.print-thermal {
+    width: 76mm !important;
+    max-width: 76mm !important;
   }
 }
