@@ -3272,17 +3272,28 @@ app.post('/api/sync', authenticateToken, async (req, res) => {
 app.get('/api/customers', authenticateToken, async (req, res) => {
   try {
     const db = await getDb();
-    const { q, filter } = req.query;
+    const { q, filter, status } = req.query;
     const result = await db.query('SELECT * FROM customers ORDER BY name ASC');
-    let customers = result.rows;
+    let customers = result.rows.map((c) => ({
+      ...c,
+      is_active: c.is_active !== false,
+    }));
+
+    if (status === 'active') {
+      customers = customers.filter((c) => c.is_active !== false);
+    } else if (status === 'archived') {
+      customers = customers.filter((c) => c.is_active === false);
+    }
 
     if (q && q.trim()) {
       const term = q.trim().toLowerCase();
       customers = customers.filter(
         (c) =>
-          c.name.toLowerCase().includes(term) ||
+          (c.name && c.name.toLowerCase().includes(term)) ||
           (c.phone && c.phone.toLowerCase().includes(term)) ||
           (c.gstin && c.gstin.toLowerCase().includes(term)) ||
+          (c.email && c.email.toLowerCase().includes(term)) ||
+          (c.dl_number && c.dl_number.toLowerCase().includes(term)) ||
           (c.address && c.address.toLowerCase().includes(term))
       );
     }
@@ -3305,7 +3316,10 @@ app.get('/api/customers/:id', authenticateToken, async (req, res) => {
     if (custRes.rows.length === 0) {
       return res.status(404).json({ error: 'Customer not found.' });
     }
-    const customer = custRes.rows[0];
+    const customer = {
+      ...custRes.rows[0],
+      is_active: custRes.rows[0].is_active !== false,
+    };
     const [invRes, payRes] = await Promise.all([
       db.query('SELECT * FROM invoices WHERE customer_id = $1 ORDER BY created_at DESC', [custId]),
       db.query('SELECT * FROM customer_payments WHERE customer_id = $1 ORDER BY created_at DESC', [
@@ -3329,10 +3343,31 @@ app.get('/api/customers/:id', authenticateToken, async (req, res) => {
       }
     }
 
+    const payments = payRes.rows;
+    const pendingBills = invoices.filter((inv) => Number(inv.balance_due || 0) > 0);
+    const invoiceAmountPaidSum = invoices.reduce((s, inv) => s + Number(inv.amount_paid || 0), 0);
+    const standalonePaymentsSum = payments
+      .filter((p) => !p.invoice_id)
+      .reduce((s, p) => s + Number(p.amount || 0), 0);
+    const totalPaid =
+      invoices.length > 0
+        ? +invoiceAmountPaidSum.toFixed(2)
+        : +standalonePaymentsSum.toFixed(2);
+    const canDelete =
+      invoices.length === 0 &&
+      payments.length === 0 &&
+      Number(customer.balance || 0) <= 0 &&
+      Number(customer.total_purchases || 0) <= 0;
+
     res.json({
       ...customer,
       invoices,
-      payments: payRes.rows,
+      pending_bills: pendingBills,
+      payments,
+      total_paid: totalPaid,
+      invoice_count: invoices.length,
+      payment_count: payments.length,
+      can_delete: canDelete,
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3343,24 +3378,110 @@ app.post('/api/customers', authenticateToken, async (req, res) => {
   try {
     const db = await getDb();
     const { name, phone, email, address, gstin, dl_number, balance, notes } = req.body;
-    if (!name) {
+    if (!name || !String(name).trim()) {
       return res.status(400).json({ error: 'Customer name is required.' });
     }
     const result = await db.query(
-      `INSERT INTO customers (name, phone, email, address, gstin, dl_number, balance, notes)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+      `INSERT INTO customers (name, phone, email, address, gstin, dl_number, balance, notes, is_active)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE) RETURNING *`,
       [
-        name.trim(),
+        String(name).trim(),
         (phone || '').trim(),
         (email || '').trim(),
         (address || '').trim(),
         (gstin || '').trim(),
         (dl_number || '').trim(),
-        parseFloat(balance || 0),
+        parseFloat(balance || 0) || 0,
         (notes || '').trim(),
       ]
     );
     res.status(201).json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/customers/bulk-import', authenticateToken, async (req, res) => {
+  try {
+    const { customers: rows } = req.body || {};
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return res.status(400).json({ error: 'No customer rows provided to import.' });
+    }
+    const db = await getDb();
+    const performer = req.user.fullName || req.user.username;
+    let inserted = 0;
+    let skipped = 0;
+
+    await db.transaction(async (tx) => {
+      const existingRes = await tx.query('SELECT LOWER(TRIM(name)) AS norm_name FROM customers');
+      const existingNames = new Set(existingRes.rows.map((r) => r.norm_name).filter(Boolean));
+
+      for (const raw of rows) {
+        const name = String(raw.name || raw.Name || raw['Customer Name'] || '').trim();
+        if (!name || name === '"' || name === '-') {
+          skipped++;
+          continue;
+        }
+        const norm = name.toLowerCase();
+        if (existingNames.has(norm)) {
+          skipped++;
+          continue;
+        }
+
+        const phone = String(raw.phone || raw.Phone || raw['Phone Number'] || raw.SmsCell || '').trim();
+        const email = String(raw.email || raw.Email || '').trim();
+        const addParts = [
+          raw.address || raw.Address || '',
+          raw.add4 || raw.Add4 || '',
+          raw.city || raw.City || '',
+        ]
+          .map((s) => String(s || '').trim())
+          .filter(Boolean);
+        const address = [...new Set(addParts)].join(', ');
+        const rawGstin = String(raw.gstin || raw.GstIn || raw['GST Number'] || raw.GSTIN || '').trim();
+        const gstin = /^(n\.?a\.?|applied|regd\.?no:?)$/i.test(rawGstin) ? '' : rawGstin;
+        const dlParts = [
+          raw.dl_number || raw['DL No'] || '',
+          raw.dl_no_1 || raw.DlNo1 || '',
+          raw.dl_no_2 || raw.DlNo2 || '',
+        ]
+          .map((s) => String(s || '').trim())
+          .filter((s) => s && !/^(n\.?a\.?|applied)$/i.test(s));
+        const dlNumber = [...new Set(dlParts)].join(', ');
+        const code = String(raw.code || raw.Code || '').trim();
+        const smsCell = String(raw.sms_cell || raw.SmsCell || '').trim();
+        const noteParts = [
+          raw.notes || raw.Notes || '',
+          code ? `Code: ${code}` : '',
+          smsCell && smsCell !== phone ? `SMS: ${smsCell}` : '',
+        ]
+          .map((s) => String(s || '').trim())
+          .filter(Boolean);
+        const notes = noteParts.join(' | ');
+
+        await tx.query(
+          `INSERT INTO customers (name, phone, email, address, gstin, dl_number, balance, notes, is_active)
+           VALUES ($1,$2,$3,$4,$5,$6,0,$7,TRUE)`,
+          [name, phone, email, address, gstin, dlNumber, notes]
+        );
+        existingNames.add(norm);
+        inserted++;
+      }
+
+      if (inserted > 0) {
+        await tx.query(
+          `INSERT INTO audit_logs (action_type, entity_type, entity_id, description, performed_by)
+           VALUES ('BULK_IMPORT_CUSTOMERS', 'CUSTOMER', 'BULK', $1, $2)`,
+          [`Imported ${inserted} new customer(s) (${skipped} existing/empty skipped)`, performer]
+        );
+      }
+    });
+
+    res.json({
+      message: `Imported ${inserted} new customer(s). ${skipped} duplicate/empty row(s) skipped safely.`,
+      inserted,
+      skipped,
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -3376,6 +3497,7 @@ app.put('/api/customers/:id', authenticateToken, async (req, res) => {
       return res.status(404).json({ error: 'Customer not found.' });
     }
     const oldC = oldRes.rows[0];
+    // Only updates the customer directory record — never modifies existing invoices or payments
     const result = await db.query(
       `UPDATE customers SET
         name = $1, phone = $2, email = $3, address = $4, gstin = $5,
@@ -3394,6 +3516,87 @@ app.put('/api/customers/:id', authenticateToken, async (req, res) => {
       ]
     );
     res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/customers/:id/archive', authenticateToken, async (req, res) => {
+  try {
+    const db = await getDb();
+    const custId = parseInt(req.params.id, 10);
+    const { archived } = req.body || {};
+    const oldRes = await db.query('SELECT * FROM customers WHERE id = $1', [custId]);
+    if (oldRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Customer not found.' });
+    }
+    const oldC = oldRes.rows[0];
+    const nextIsActive = archived !== undefined ? !Boolean(archived) : !(oldC.is_active !== false);
+    const result = await db.query(
+      'UPDATE customers SET is_active = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING *',
+      [nextIsActive, custId]
+    );
+
+    await db.query(
+      `INSERT INTO audit_logs (action_type, entity_type, entity_id, description, performed_by)
+       VALUES ($1, 'CUSTOMER', $2, $3, $4)`,
+      [
+        nextIsActive ? 'RESTORE_CUSTOMER' : 'ARCHIVE_CUSTOMER',
+        String(custId),
+        `${nextIsActive ? 'Restored' : 'Archived/Deactivated'} customer "${oldC.name}" (all financial records preserved)`,
+        req.user.fullName || req.user.username,
+      ]
+    );
+
+    res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/customers/:id', authenticateToken, async (req, res) => {
+  try {
+    const db = await getDb();
+    const custId = parseInt(req.params.id, 10);
+    const oldRes = await db.query('SELECT * FROM customers WHERE id = $1', [custId]);
+    if (oldRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Customer not found.' });
+    }
+    const cust = oldRes.rows[0];
+
+    const [invCountRes, payCountRes] = await Promise.all([
+      db.query('SELECT COUNT(*) AS cnt FROM invoices WHERE customer_id = $1', [custId]),
+      db.query('SELECT COUNT(*) AS cnt FROM customer_payments WHERE customer_id = $1', [custId]),
+    ]);
+    const invoiceCount = Number(invCountRes.rows[0]?.cnt || 0);
+    const paymentCount = Number(payCountRes.rows[0]?.cnt || 0);
+    const balance = Number(cust.balance || 0);
+    const totalPurchases = Number(cust.total_purchases || 0);
+
+    if (invoiceCount > 0 || paymentCount > 0 || balance > 0 || totalPurchases > 0) {
+      return res.status(409).json({
+        canDelete: false,
+        hasHistory: true,
+        invoiceCount,
+        paymentCount,
+        balance,
+        error: `Cannot permanently delete "${cust.name}" because they have ${invoiceCount} invoice(s), ${paymentCount} payment record(s), and ₹${balance.toFixed(2)} outstanding balance. Use Archive / Deactivate instead so all financial records remain intact.`,
+      });
+    }
+
+    await db.query('DELETE FROM customers WHERE id = $1', [custId]);
+    await db.query(
+      `INSERT INTO audit_logs (action_type, entity_type, entity_id, description, old_values, performed_by)
+       VALUES ('DELETE_CUSTOMER', 'CUSTOMER', $1, $2, $3, $4)`,
+      [
+        String(custId),
+        `Permanently deleted customer "${cust.name}" (no invoices, payments, or balance)`,
+        JSON.stringify(cust),
+        req.user.fullName || req.user.username,
+      ]
+    );
+
+    res.json({ success: true, message: `Customer "${cust.name}" deleted permanently.` });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

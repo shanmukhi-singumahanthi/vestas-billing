@@ -707,7 +707,110 @@ async function handleOfflineRequest(endpoint, method, body) {
 
   // 6. Customers & Movements & Reports fallback
   if (endpoint.startsWith('/api/customers')) {
-    return await idbGetAll('customers');
+    const allCustomers = await idbGetAll('customers');
+
+    if (method === 'GET' && endpoint === '/api/customers') {
+      return allCustomers.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    }
+
+    const detailMatch = endpoint.match(/^\/api\/customers\/(\d+)$/);
+    if (method === 'GET' && detailMatch) {
+      const custId = parseInt(detailMatch[1], 10);
+      const customer = allCustomers.find((c) => Number(c.id) === custId);
+      if (!customer) throw new Error('Customer not found in offline storage.');
+      const allInvoices = await idbGetAll('invoices');
+      const invoices = allInvoices
+        .filter((inv) => Number(inv.customer_id) === custId)
+        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+      const pendingBills = invoices.filter((inv) => Number(inv.balance_due || 0) > 0);
+      const totalPaid = invoices.reduce((s, inv) => s + Number(inv.amount_paid || 0), 0);
+      return {
+        ...customer,
+        is_active: customer.is_active !== false,
+        invoices,
+        pending_bills: pendingBills,
+        payments: [],
+        total_paid: +totalPaid.toFixed(2),
+        invoice_count: invoices.length,
+        payment_count: 0,
+        can_delete:
+          invoices.length === 0 &&
+          Number(customer.balance || 0) <= 0 &&
+          Number(customer.total_purchases || 0) <= 0,
+      };
+    }
+
+    if (method === 'POST' && endpoint === '/api/customers') {
+      if (!body?.name || !String(body.name).trim()) {
+        throw new Error('Customer name is required.');
+      }
+      const newCust = {
+        id: Date.now(),
+        name: String(body.name).trim(),
+        phone: (body.phone || '').trim(),
+        email: (body.email || '').trim(),
+        address: (body.address || '').trim(),
+        gstin: (body.gstin || '').trim(),
+        dl_number: (body.dl_number || '').trim(),
+        balance: parseFloat(body.balance || 0) || 0,
+        total_purchases: 0,
+        notes: (body.notes || '').trim(),
+        is_active: true,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      await idbPut('customers', newCust);
+      return newCust;
+    }
+
+    if (method === 'PUT' && detailMatch) {
+      const custId = parseInt(detailMatch[1], 10);
+      const existing = allCustomers.find((c) => Number(c.id) === custId);
+      if (!existing) throw new Error('Customer not found in offline storage.');
+      const updated = {
+        ...existing,
+        name: (body?.name ?? existing.name).trim(),
+        phone: (body?.phone ?? existing.phone ?? '').trim(),
+        email: (body?.email ?? existing.email ?? '').trim(),
+        address: (body?.address ?? existing.address ?? '').trim(),
+        gstin: (body?.gstin ?? existing.gstin ?? '').trim(),
+        dl_number: (body?.dl_number ?? existing.dl_number ?? '').trim(),
+        balance: parseFloat(body?.balance ?? existing.balance ?? 0),
+        notes: (body?.notes ?? existing.notes ?? '').trim(),
+        updated_at: new Date().toISOString(),
+      };
+      await idbPut('customers', updated);
+      return updated;
+    }
+
+    const archiveMatch = endpoint.match(/^\/api\/customers\/(\d+)\/archive$/);
+    if (method === 'PATCH' && archiveMatch) {
+      const custId = parseInt(archiveMatch[1], 10);
+      const existing = allCustomers.find((c) => Number(c.id) === custId);
+      if (!existing) throw new Error('Customer not found in offline storage.');
+      const nextActive =
+        body?.archived !== undefined ? !Boolean(body.archived) : !(existing.is_active !== false);
+      const updated = { ...existing, is_active: nextActive, updated_at: new Date().toISOString() };
+      await idbPut('customers', updated);
+      return updated;
+    }
+
+    if (method === 'DELETE' && detailMatch) {
+      const custId = parseInt(detailMatch[1], 10);
+      const existing = allCustomers.find((c) => Number(c.id) === custId);
+      if (!existing) throw new Error('Customer not found in offline storage.');
+      const allInvoices = await idbGetAll('invoices');
+      const hasInvs = allInvoices.some((inv) => Number(inv.customer_id) === custId);
+      if (hasInvs || Number(existing.balance || 0) > 0 || Number(existing.total_purchases || 0) > 0) {
+        throw new Error(
+          `Cannot permanently delete "${existing.name}" because they have invoice history or balance due. Please Archive instead.`
+        );
+      }
+      await idbDelete('customers', custId);
+      return { success: true };
+    }
+
+    return allCustomers;
   }
   if (endpoint.startsWith('/api/inventory/movements')) {
     const movs = await idbGetAll('stock_movements');

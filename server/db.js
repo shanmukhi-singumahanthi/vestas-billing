@@ -180,6 +180,7 @@ async function initializeSchema(db) {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_phone VARCHAR(50) DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INT DEFAULT 1;
         ALTER TABLE settings ADD COLUMN IF NOT EXISTS gemini_api_key TEXT DEFAULT '';
+        ALTER TABLE customers ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE;
 
         CREATE TABLE IF NOT EXISTS account_recovery_tokens (
           id SERIAL PRIMARY KEY,
@@ -306,6 +307,7 @@ async function initializeSchema(db) {
       balance NUMERIC(12,2) NOT NULL DEFAULT 0.00,
       total_purchases NUMERIC(12,2) NOT NULL DEFAULT 0.00,
       notes TEXT DEFAULT '',
+      is_active BOOLEAN DEFAULT TRUE,
       created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );

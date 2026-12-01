@@ -9,6 +9,8 @@ import {
   RotateCcw,
   Barcode,
   User,
+  UserPlus,
+  X,
   Eye,
   Edit3,
   Layers,
@@ -76,6 +78,21 @@ export default function BillingView({
   const [customerDl, setCustomerDl] = useState('');
   const [doctorName, setDoctorName] = useState('');
   const [showExtraCustomerFields, setShowExtraCustomerFields] = useState(false);
+  const [customerPickerQuery, setCustomerPickerQuery] = useState('');
+  const [showCustomerDropdown, setShowCustomerDropdown] = useState(false);
+
+  // Quick Add New Customer directly from Billing screen
+  const [showQuickAddCustomer, setShowQuickAddCustomer] = useState(false);
+  const [quickCustomerForm, setQuickCustomerForm] = useState({
+    name: '',
+    phone: '',
+    email: '',
+    address: '',
+    gstin: '',
+    dl_number: '',
+  });
+  const [savingQuickCustomer, setSavingQuickCustomer] = useState(false);
+  const [quickCustomerError, setQuickCustomerError] = useState('');
 
   // Tax & Discount controls
   const [enableGst, setEnableGst] = useState(settings?.enable_gst !== false);
@@ -139,9 +156,30 @@ export default function BillingView({
     });
   }, [products, deferredSearchQuery, selectedCategory]);
 
-  const handleSelectExistingCustomer = (custId) => {
-    setSelectedCustomerId(custId);
-    if (!custId) {
+  const activeCustomers = useMemo(
+    () => customers.filter((c) => c.is_active !== false),
+    [customers]
+  );
+
+  const filteredPickerCustomers = useMemo(() => {
+    const q = customerPickerQuery.trim().toLowerCase();
+    if (!q) return activeCustomers.slice(0, 60);
+    return activeCustomers
+      .filter(
+        (c) =>
+          (c.name || '').toLowerCase().includes(q) ||
+          (c.phone || '').toLowerCase().includes(q) ||
+          (c.gstin || '').toLowerCase().includes(q) ||
+          (c.address || '').toLowerCase().includes(q)
+      )
+      .slice(0, 60);
+  }, [activeCustomers, customerPickerQuery]);
+
+  const handleSelectExistingCustomer = (custId, directObj = null) => {
+    setSelectedCustomerId(custId ? String(custId) : '');
+    setShowCustomerDropdown(false);
+    if (!custId && !directObj) {
+      setCustomerPickerQuery('');
       setCustomerName('');
       setCustomerPhone('');
       setCustomerAddress('');
@@ -149,13 +187,46 @@ export default function BillingView({
       setCustomerDl('');
       return;
     }
-    const found = customers.find((c) => String(c.id) === String(custId));
+    const found = directObj || customers.find((c) => String(c.id) === String(custId));
     if (found) {
-      setCustomerName(found.name);
+      setSelectedCustomerId(String(found.id));
+      setCustomerPickerQuery(found.name || '');
+      setCustomerName(found.name || '');
       setCustomerPhone(found.phone || '');
       setCustomerAddress(found.address || '');
       setCustomerGstin(found.gstin || '');
       setCustomerDl(found.dl_number || '');
+    }
+  };
+
+  const handleQuickAddCustomer = async (e) => {
+    e.preventDefault();
+    if (!quickCustomerForm.name.trim()) {
+      setQuickCustomerError('Customer name is required.');
+      return;
+    }
+    setSavingQuickCustomer(true);
+    setQuickCustomerError('');
+    try {
+      const created = await apiRequest('/api/customers', {
+        method: 'POST',
+        body: JSON.stringify(quickCustomerForm),
+      });
+      handleSelectExistingCustomer(created.id, created);
+      setQuickCustomerForm({
+        name: '',
+        phone: '',
+        email: '',
+        address: '',
+        gstin: '',
+        dl_number: '',
+      });
+      setShowQuickAddCustomer(false);
+      if (onRefresh) onRefresh();
+    } catch (err) {
+      setQuickCustomerError(err.message || 'Failed to add customer.');
+    } finally {
+      setSavingQuickCustomer(false);
     }
   };
 
@@ -340,6 +411,8 @@ export default function BillingView({
   const clearBill = () => {
     setCart([]);
     setSelectedCustomerId('');
+    setCustomerPickerQuery('');
+    setShowCustomerDropdown(false);
     setCustomerName('');
     setCustomerPhone('');
     setCustomerAddress('');
@@ -910,34 +983,115 @@ export default function BillingView({
                 <User className="w-3.5 h-3.5 text-sky-600" />
                 Customer Information (Optional — Leave blank for Walk-in Customer)
               </span>
-              <button
-                type="button"
-                onClick={() => setShowExtraCustomerFields(!showExtraCustomerFields)}
-                className="text-xs font-semibold text-sky-600 hover:text-sky-800 cursor-pointer"
-              >
-                {showExtraCustomerFields
-                  ? 'Hide Wholesale / Doctor Fields'
-                  : '+ Add GSTIN / Drug License / Doctor Name'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickCustomerError('');
+                    setQuickCustomerForm({
+                      name: customerName || '',
+                      phone: customerPhone || '',
+                      email: '',
+                      address: customerAddress || '',
+                      gstin: customerGstin || '',
+                      dl_number: customerDl || '',
+                    });
+                    setShowQuickAddCustomer(true);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold shadow-2xs transition cursor-pointer"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  + Add Customer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowExtraCustomerFields(!showExtraCustomerFields)}
+                  className="text-xs font-semibold text-sky-600 hover:text-sky-800 cursor-pointer"
+                >
+                  {showExtraCustomerFields
+                    ? 'Hide Wholesale / Doctor Fields'
+                    : '+ Address / GSTIN / DL / Doctor'}
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
+              <div className="relative">
                 <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                  Quick Fill Saved Customer (Optional)
+                  Select from Customer List ({activeCustomers.length})
                 </label>
-                <select
-                  value={selectedCustomerId}
-                  onChange={(e) => handleSelectExistingCustomer(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white focus:border-sky-600 outline-none"
-                >
-                  <option value="">-- Direct Walk-in / Manual Type --</option>
-                  {customers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} {c.phone ? `(${c.phone})` : ''}
-                    </option>
-                  ))}
-                </select>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={customerPickerQuery}
+                    onFocus={() => setShowCustomerDropdown(true)}
+                    onBlur={() => setTimeout(() => setShowCustomerDropdown(false), 180)}
+                    onChange={(e) => {
+                      setCustomerPickerQuery(e.target.value);
+                      setShowCustomerDropdown(true);
+                      if (!e.target.value.trim() && selectedCustomerId) {
+                        setSelectedCustomerId('');
+                      }
+                    }}
+                    placeholder="Search saved customer, phone, GST..."
+                    className="w-full pl-8 pr-7 py-2 text-xs rounded-lg border border-slate-300 bg-white focus:border-sky-600 outline-none"
+                  />
+                  {(customerPickerQuery || selectedCustomerId) && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        handleSelectExistingCustomer('');
+                      }}
+                      title="Clear selection (Walk-in / Manual)"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {showCustomerDropdown && (
+                  <div className="absolute z-30 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-56 overflow-y-auto divide-y divide-slate-100">
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        handleSelectExistingCustomer('');
+                      }}
+                      className="w-full text-left px-3 py-2 text-xs text-slate-500 hover:bg-slate-50 font-medium cursor-pointer"
+                    >
+                      -- Direct Walk-in / Manual Type --
+                    </button>
+                    {filteredPickerCustomers.length === 0 ? (
+                      <div className="px-3 py-3 text-xs text-slate-400 text-center">
+                        No matching customer found. Click &quot;+ Add Customer&quot; above.
+                      </div>
+                    ) : (
+                      filteredPickerCustomers.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            handleSelectExistingCustomer(c.id, c);
+                          }}
+                          className={`w-full text-left px-3 py-2 text-xs hover:bg-sky-50 transition cursor-pointer ${
+                            String(selectedCustomerId) === String(c.id) ? 'bg-sky-50/80' : ''
+                          }`}
+                        >
+                          <div className="font-bold text-slate-900 truncate">{c.name}</div>
+                          <div className="text-[10px] text-slate-500 flex flex-wrap gap-x-2">
+                            {c.phone && <span>Ph: {c.phone}</span>}
+                            {c.address && <span className="truncate max-w-[160px]">{c.address}</span>}
+                            {c.gstin && <span className="font-mono">{c.gstin}</span>}
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
               </div>
 
               <div>
@@ -966,6 +1120,34 @@ export default function BillingView({
                 />
               </div>
             </div>
+
+            {!showExtraCustomerFields && (customerAddress || customerGstin || customerDl) && (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-1.5 rounded-lg bg-sky-50/70 border border-sky-200/80 text-[11px] text-slate-700">
+                {customerAddress && (
+                  <span>
+                    <strong className="text-slate-600">Address:</strong> {customerAddress}
+                  </span>
+                )}
+                {customerGstin && (
+                  <span>
+                    <strong className="text-slate-600">GSTIN:</strong>{' '}
+                    <span className="font-mono">{customerGstin}</span>
+                  </span>
+                )}
+                {customerDl && (
+                  <span>
+                    <strong className="text-slate-600">DL:</strong> {customerDl}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowExtraCustomerFields(true)}
+                  className="ml-auto text-sky-700 font-semibold hover:underline cursor-pointer"
+                >
+                  Edit details
+                </button>
+              </div>
+            )}
 
             {showExtraCustomerFields && (
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-200/70">
@@ -1356,6 +1538,127 @@ export default function BillingView({
           </div>
         </div>
       </div>
+
+      {/* Quick Add New Customer Modal (Directly inside Billing — never leaves cart) */}
+      {showQuickAddCustomer && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden">
+            <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <UserPlus className="w-4 h-4 text-sky-600" />
+                Add Customer to Directory
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowQuickAddCustomer(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleQuickAddCustomer} className="p-5 space-y-3 text-xs">
+              {quickCustomerError && (
+                <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 font-medium">
+                  {quickCustomerError}
+                </div>
+              )}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Customer Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={quickCustomerForm.name}
+                  onChange={(e) =>
+                    setQuickCustomerForm({ ...quickCustomerForm, name: e.target.value })
+                  }
+                  placeholder="Pharmacy / Doctor / Customer Name"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Phone Number</label>
+                  <input
+                    type="text"
+                    value={quickCustomerForm.phone}
+                    onChange={(e) =>
+                      setQuickCustomerForm({ ...quickCustomerForm, phone: e.target.value })
+                    }
+                    placeholder="Optional Phone"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Email</label>
+                  <input
+                    type="email"
+                    value={quickCustomerForm.email}
+                    onChange={(e) =>
+                      setQuickCustomerForm({ ...quickCustomerForm, email: e.target.value })
+                    }
+                    placeholder="Optional Email"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Address</label>
+                <input
+                  type="text"
+                  value={quickCustomerForm.address}
+                  onChange={(e) =>
+                    setQuickCustomerForm({ ...quickCustomerForm, address: e.target.value })
+                  }
+                  placeholder="Street / Area / City"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">GST Number</label>
+                  <input
+                    type="text"
+                    value={quickCustomerForm.gstin}
+                    onChange={(e) =>
+                      setQuickCustomerForm({ ...quickCustomerForm, gstin: e.target.value })
+                    }
+                    placeholder="Optional GSTIN"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Drug License No.</label>
+                  <input
+                    type="text"
+                    value={quickCustomerForm.dl_number}
+                    onChange={(e) =>
+                      setQuickCustomerForm({ ...quickCustomerForm, dl_number: e.target.value })
+                    }
+                    placeholder="Optional DL No."
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setShowQuickAddCustomer(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 font-semibold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingQuickCustomer}
+                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold cursor-pointer"
+                >
+                  {savingQuickCustomer ? 'Saving...' : 'Save & Select for Bill'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Bill Scanner & Batch Inward Modal */}
       {showBillScanner && (

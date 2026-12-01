@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   UserPlus,
   Search,
@@ -17,9 +17,23 @@ import {
   FileText,
   Clock,
   AlertTriangle,
+  Trash2,
+  Archive,
+  RotateCcw,
+  Users,
+  Upload,
+  Download,
+  Building2,
+  Calendar,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
-import { formatCurrency, formatDateTime, formatDateShort } from '../utils/exportAndPdf';
+import {
+  formatCurrency,
+  formatDateTime,
+  formatDateShort,
+  exportToExcel,
+  parseSpreadsheetFile,
+} from '../utils/exportAndPdf';
 
 const EMPTY_CUSTOMER = {
   name: '',
@@ -39,9 +53,12 @@ export default function CustomersView({
   onViewInvoice,
 }) {
   const symbol = settings?.currency_symbol || '₹';
-  const [activeSubTab, setActiveSubTab] = useState('customers'); // 'customers' | 'pending_bills' | 'payment_history'
+  const [activeSubTab, setActiveSubTab] = useState('customer_list'); // 'customer_list' | 'customers' | 'pending_bills' | 'payment_history'
   const [search, setSearch] = useState('');
   const [balanceFilter, setBalanceFilter] = useState('All');
+  const [directoryStatusFilter, setDirectoryStatusFilter] = useState('active'); // 'active' | 'archived' | 'all'
+  const importInputRef = useRef(null);
+  const [importing, setImporting] = useState(false);
 
   // Pending bills & payment tracking data
   const [pendingSummary, setPendingSummary] = useState({
@@ -56,6 +73,9 @@ export default function CustomersView({
   const [editingCustomer, setEditingCustomer] = useState(null);
   const [formData, setFormData] = useState(EMPTY_CUSTOMER);
   const [saving, setSaving] = useState(false);
+
+  // Safe Delete / Archive Confirmation Modal
+  const [deleteTarget, setDeleteTarget] = useState(null); // { customer, detail, loading, processing }
 
   // Customer Details & Purchase History Drawer/Modal
   const [selectedCustomerDetail, setSelectedCustomerDetail] = useState(null);
@@ -123,16 +143,42 @@ export default function CustomersView({
     };
   }, [customers, pendingSummary]);
 
+  const activeCustomersCount = useMemo(
+    () => customers.filter((c) => c.is_active !== false).length,
+    [customers]
+  );
+  const archivedCustomersCount = useMemo(
+    () => customers.filter((c) => c.is_active === false).length,
+    [customers]
+  );
+
+  const directoryCustomers = useMemo(() => {
+    return customers.filter((c) => {
+      const isActive = c.is_active !== false;
+      if (directoryStatusFilter === 'active' && !isActive) return false;
+      if (directoryStatusFilter === 'archived' && isActive) return false;
+      if (!search.trim()) return true;
+      const q = search.trim().toLowerCase();
+      return (
+        (c.name || '').toLowerCase().includes(q) ||
+        (c.phone || '').toLowerCase().includes(q) ||
+        (c.gstin || '').toLowerCase().includes(q) ||
+        (c.email || '').toLowerCase().includes(q) ||
+        (c.address || '').toLowerCase().includes(q)
+      );
+    });
+  }, [customers, search, directoryStatusFilter]);
+
   const filteredCustomers = useMemo(() => {
     return customers.filter((c) => {
       if (balanceFilter === 'pending' && Number(c.balance) <= 0) return false;
       if (!search.trim()) return true;
       const q = search.trim().toLowerCase();
       return (
-        c.name.toLowerCase().includes(q) ||
-        c.phone.toLowerCase().includes(q) ||
-        (c.gstin && c.gstin.toLowerCase().includes(q)) ||
-        (c.address && c.address.toLowerCase().includes(q))
+        (c.name || '').toLowerCase().includes(q) ||
+        (c.phone || '').toLowerCase().includes(q) ||
+        (c.gstin || '').toLowerCase().includes(q) ||
+        (c.address || '').toLowerCase().includes(q)
       );
     });
   }, [customers, search, balanceFilter]);
@@ -168,7 +214,10 @@ export default function CustomersView({
           method: 'PUT',
           body: JSON.stringify(formData),
         });
-        setFeedback({ type: 'success', text: `Updated customer "${formData.name}".` });
+        setFeedback({
+          type: 'success',
+          text: `Updated customer "${formData.name}". Existing invoices and payment history remain unchanged.`,
+        });
       } else {
         await apiRequest('/api/customers', {
           method: 'POST',
@@ -178,6 +227,9 @@ export default function CustomersView({
       }
       setModalOpen(false);
       onRefresh();
+      if (selectedCustomerDetail && editingCustomer && selectedCustomerDetail.id === editingCustomer.id) {
+        openCustomerHistory(editingCustomer);
+      }
     } catch (err) {
       setFeedback({ type: 'error', text: err.message });
     } finally {
@@ -195,6 +247,122 @@ export default function CustomersView({
     } finally {
       setLoadingDetail(false);
     }
+  };
+
+  const openDeleteModal = async (customer) => {
+    setDeleteTarget({ customer, detail: null, loading: true, processing: false });
+    try {
+      const detail = await apiRequest(`/api/customers/${customer.id}`);
+      setDeleteTarget({ customer, detail, loading: false, processing: false });
+    } catch {
+      setDeleteTarget({
+        customer,
+        detail: {
+          ...customer,
+          invoice_count: Number(customer.total_purchases || 0) > 0 ? 1 : 0,
+          payment_count: 0,
+          can_delete:
+            Number(customer.balance || 0) <= 0 && Number(customer.total_purchases || 0) <= 0,
+        },
+        loading: false,
+        processing: false,
+      });
+    }
+  };
+
+  const handleToggleArchive = async (customer, shouldArchive) => {
+    setFeedback(null);
+    if (deleteTarget) {
+      setDeleteTarget((prev) => (prev ? { ...prev, processing: true } : prev));
+    }
+    try {
+      await apiRequest(`/api/customers/${customer.id}/archive`, {
+        method: 'PATCH',
+        body: JSON.stringify({ archived: shouldArchive }),
+      });
+      setFeedback({
+        type: 'success',
+        text: shouldArchive
+          ? `Archived "${customer.name}". All invoices, payments, and balances remain safely preserved.`
+          : `Restored "${customer.name}" back to active Customer List.`,
+      });
+      setDeleteTarget(null);
+      if (selectedCustomerDetail && selectedCustomerDetail.id === customer.id) {
+        openCustomerHistory(customer);
+      }
+      onRefresh();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+      if (deleteTarget) {
+        setDeleteTarget((prev) => (prev ? { ...prev, processing: false } : prev));
+      }
+    }
+  };
+
+  const handlePermanentDelete = async (customer) => {
+    setFeedback(null);
+    setDeleteTarget((prev) => (prev ? { ...prev, processing: true } : prev));
+    try {
+      await apiRequest(`/api/customers/${customer.id}`, {
+        method: 'DELETE',
+      });
+      setFeedback({
+        type: 'success',
+        text: `Deleted customer "${customer.name}" permanently.`,
+      });
+      setDeleteTarget(null);
+      if (selectedCustomerDetail && selectedCustomerDetail.id === customer.id) {
+        setSelectedCustomerDetail(null);
+      }
+      onRefresh();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+      setDeleteTarget((prev) => (prev ? { ...prev, processing: false } : prev));
+    }
+  };
+
+  const handleImportCustomers = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImporting(true);
+    setFeedback(null);
+    try {
+      const rows = await parseSpreadsheetFile(file);
+      if (!rows || rows.length === 0) {
+        throw new Error('No customer rows found in the uploaded file.');
+      }
+      const res = await apiRequest('/api/customers/bulk-import', {
+        method: 'POST',
+        body: JSON.stringify({ customers: rows }),
+      });
+      setFeedback({
+        type: 'success',
+        text: res.message || `Imported ${res.inserted} new customer(s).`,
+      });
+      onRefresh();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setImporting(false);
+      if (importInputRef.current) importInputRef.current.value = '';
+    }
+  };
+
+  const handleExportCustomers = () => {
+    const exportRows = directoryCustomers.map((c) => ({
+      'Customer Name': c.name || '',
+      'Phone Number': c.phone || '',
+      Email: c.email || '',
+      Address: c.address || '',
+      'GST Number': c.gstin || '',
+      'DL Number': c.dl_number || '',
+      'Total Purchases': Number(c.total_purchases || 0),
+      'Outstanding Balance': Number(c.balance || 0),
+      Status: c.is_active === false ? 'Archived' : 'Active',
+      'Date Added': formatDateShort(c.created_at),
+      Notes: c.notes || '',
+    }));
+    exportToExcel(exportRows, 'Customer_Directory', 'Vestas_Customer_Directory.xlsx');
   };
 
   const openPaymentModal = (customer, specificInvoice = null) => {
@@ -339,24 +507,50 @@ export default function CustomersView({
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold text-slate-900">
-            Customer Accounts & Purchase History ({customers.length})
+            Customer Directory, Accounts & Dues ({activeCustomersCount})
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
             Manage retail & wholesale pharmacy buyers, view previous invoices, and track pending balances
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openAddModal}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-xs cursor-pointer"
-        >
-          <UserPlus className="w-4 h-4" />
-          Add New Customer
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            onChange={handleImportCustomers}
+            className="hidden"
+          />
+          <button
+            type="button"
+            disabled={importing}
+            onClick={() => importInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold transition cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            {importing ? 'Importing...' : 'Import Excel / CSV'}
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCustomers}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 text-sky-600" />
+            Export Excel
+          </button>
+          <button
+            type="button"
+            onClick={openAddModal}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-xs cursor-pointer"
+          >
+            <UserPlus className="w-4 h-4" />
+            Add Customer
+          </button>
+        </div>
       </div>
 
       {feedback && (
@@ -445,29 +639,43 @@ export default function CustomersView({
 
         <div
           onClick={() => {
-            setActiveSubTab('customers');
-            setBalanceFilter('All');
+            setActiveSubTab('customer_list');
+            setDirectoryStatusFilter('active');
           }}
           className={`p-4 rounded-2xl border transition cursor-pointer ${
-            activeSubTab === 'customers' && balanceFilter === 'All'
+            activeSubTab === 'customer_list'
               ? 'bg-sky-50 border-sky-400 shadow-xs'
               : 'bg-white border-slate-200 hover:border-sky-300'
           }`}
         >
           <div className="text-[11px] font-bold uppercase tracking-wider text-sky-700 flex items-center justify-between">
-            <span>All Customer Accounts</span>
-            <IndianRupee className="w-4 h-4 text-sky-600" />
+            <span>Customer Directory</span>
+            <Users className="w-4 h-4 text-sky-600" />
           </div>
-          <div className="text-lg font-extrabold text-slate-900 mt-1">{customers.length}</div>
+          <div className="text-lg font-extrabold text-slate-900 mt-1">{activeCustomersCount}</div>
           <div className="text-xs text-slate-500 mt-0.5">
-            Click to view all registered buyers
+            {archivedCustomersCount > 0
+              ? `${archivedCustomersCount} archived • Click to view list`
+              : 'Click to view full customer list'}
           </div>
         </div>
       </div>
 
       {/* View Mode Tabs & Search Bar */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('customer_list')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+              activeSubTab === 'customer_list'
+                ? 'bg-sky-600 text-white shadow-2xs'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            Customer List ({activeCustomersCount})
+          </button>
           <button
             type="button"
             onClick={() => setActiveSubTab('customers')}
@@ -505,17 +713,29 @@ export default function CustomersView({
           </button>
         </div>
 
-        <div className="flex flex-col sm:flex-row items-center gap-2.5 flex-1 lg:max-w-xl">
+        <div className="flex flex-col sm:flex-row items-center gap-2.5 flex-1 xl:max-w-xl">
           <div className="relative w-full">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search customer, invoice no, phone, GSTIN..."
+              placeholder="Search by customer name, phone number, or GST number..."
               className="w-full pl-10 pr-4 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:border-sky-600 outline-none"
             />
           </div>
+
+          {activeSubTab === 'customer_list' && (
+            <select
+              value={directoryStatusFilter}
+              onChange={(e) => setDirectoryStatusFilter(e.target.value)}
+              className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-300 bg-white outline-none w-full sm:w-auto shrink-0"
+            >
+              <option value="active">Active Customers ({activeCustomersCount})</option>
+              <option value="archived">Archived ({archivedCustomersCount})</option>
+              <option value="all">All Customers ({customers.length})</option>
+            </select>
+          )}
 
           {activeSubTab === 'customers' && (
             <select
@@ -529,6 +749,171 @@ export default function CustomersView({
           )}
         </div>
       </div>
+
+      {/* TAB 0: DEDICATED CUSTOMER LIST / DIRECTORY */}
+      {activeSubTab === 'customer_list' && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+          <div className="px-5 py-3.5 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Customer Directory ({directoryCustomers.length}{' '}
+                {directoryStatusFilter === 'archived'
+                  ? 'Archived'
+                  : directoryStatusFilter === 'active'
+                  ? 'Active'
+                  : 'Total'}
+                )
+              </h3>
+              <p className="text-xs text-slate-500">
+                Click any customer to inspect contact details, total purchases, total paid, invoice history, and pending bills
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={openAddModal}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold transition cursor-pointer"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              Add Customer
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 text-slate-600 uppercase border-b border-slate-200">
+                <tr>
+                  <th className="py-3 px-4 font-semibold">Customer Name</th>
+                  <th className="py-3 px-3 font-semibold">Phone Number</th>
+                  <th className="py-3 px-3 font-semibold">Email</th>
+                  <th className="py-3 px-3 font-semibold">Address</th>
+                  <th className="py-3 px-3 font-semibold">GST Number</th>
+                  <th className="py-3 px-3 font-semibold text-right">Total Purchases</th>
+                  <th className="py-3 px-3 font-semibold text-right">Outstanding Balance</th>
+                  <th className="py-3 px-3 font-semibold">Date Added</th>
+                  <th className="py-3 px-4 font-semibold text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {directoryCustomers.length === 0 ? (
+                  <tr>
+                    <td colSpan={9} className="py-12 text-center text-slate-400">
+                      {search.trim()
+                        ? `No customers matched "${search.trim()}".`
+                        : directoryStatusFilter === 'archived'
+                        ? 'No archived customers found.'
+                        : 'No customers saved yet. Click "Add Customer" to add your first customer.'}
+                    </td>
+                  </tr>
+                ) : (
+                  directoryCustomers.map((c) => {
+                    const hasDue = Number(c.balance || 0) > 0;
+                    const isArchived = c.is_active === false;
+                    return (
+                      <tr
+                        key={c.id}
+                        className={`hover:bg-sky-50/40 transition ${
+                          isArchived ? 'bg-slate-50/70 opacity-80' : ''
+                        }`}
+                      >
+                        <td className="py-3 px-4">
+                          <button
+                            type="button"
+                            onClick={() => openCustomerHistory(c)}
+                            className="text-left group cursor-pointer"
+                          >
+                            <div className="font-bold text-slate-900 group-hover:text-sky-700 text-xs sm:text-sm flex items-center gap-1.5">
+                              <span>{c.name}</span>
+                              {isArchived && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[10px] font-semibold">
+                                  Archived
+                                </span>
+                              )}
+                            </div>
+                            {c.dl_number && (
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                DL: {c.dl_number}
+                              </div>
+                            )}
+                          </button>
+                        </td>
+                        <td className="py-3 px-3 font-semibold text-slate-800 whitespace-nowrap">
+                          {c.phone || <span className="text-slate-400 font-normal">—</span>}
+                        </td>
+                        <td className="py-3 px-3 text-slate-600 max-w-[180px] truncate" title={c.email || ''}>
+                          {c.email || <span className="text-slate-400">—</span>}
+                        </td>
+                        <td className="py-3 px-3 text-slate-600 max-w-[200px] truncate" title={c.address || ''}>
+                          {c.address || <span className="text-slate-400">—</span>}
+                        </td>
+                        <td className="py-3 px-3 font-mono text-[11px] text-slate-700 whitespace-nowrap">
+                          {c.gstin || <span className="text-slate-400 font-sans">—</span>}
+                        </td>
+                        <td className="py-3 px-3 text-right font-semibold text-slate-800 whitespace-nowrap">
+                          {formatCurrency(c.total_purchases, symbol)}
+                        </td>
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          <span
+                            className={`inline-flex px-2.5 py-1 rounded-full font-bold text-[11px] ${
+                              hasDue
+                                ? 'bg-red-50 text-red-700 border border-red-200'
+                                : 'bg-emerald-50 text-emerald-700'
+                            }`}
+                          >
+                            {formatCurrency(c.balance, symbol)}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 text-slate-500 whitespace-nowrap">
+                          {formatDateShort(c.created_at)}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openCustomerHistory(c)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 font-semibold transition cursor-pointer"
+                              title="View Customer Details & History"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              Details
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(c)}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                              title="Edit Customer Details"
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                            {isArchived ? (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleArchive(c, false)}
+                                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold cursor-pointer"
+                                title="Restore Customer to Active List"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                Restore
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => openDeleteModal(c)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                                title="Delete or Archive Customer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* TAB 2: PENDING & PARTIAL BILLS TRACKER */}
       {activeSubTab === 'pending_bills' && (
@@ -860,7 +1245,7 @@ export default function CustomersView({
           <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden">
             <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900">
-                {editingCustomer ? `Edit Customer: ${editingCustomer.name}` : 'Add New Customer'}
+                {editingCustomer ? `Edit Customer: ${editingCustomer.name}` : 'Add Customer'}
               </h3>
               <button
                 type="button"
@@ -872,6 +1257,11 @@ export default function CustomersView({
             </div>
 
             <form onSubmit={handleSaveCustomer} className="p-6 space-y-4 text-xs">
+              {editingCustomer && (
+                <div className="p-2.5 rounded-xl bg-sky-50 border border-sky-200 text-[11px] text-sky-900">
+                  Editing customer contact details updates the directory profile only — existing invoices, payment records, and billing history are never modified.
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
@@ -882,17 +1272,20 @@ export default function CustomersView({
                     required
                     value={formData.name}
                     onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 outline-none"
+                    placeholder="e.g. Sri Sai Medicals"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 outline-none focus:border-sky-600"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Phone Number *</label>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Phone Number (Optional)
+                  </label>
                   <input
                     type="text"
-                    required
                     value={formData.phone}
                     onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 outline-none"
+                    placeholder="Mobile or Landline"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 outline-none focus:border-sky-600"
                   />
                 </div>
               </div>
@@ -900,13 +1293,14 @@ export default function CustomersView({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    GSTIN (Optional)
+                    GST Number / GSTIN (Optional)
                   </label>
                   <input
                     type="text"
                     value={formData.gstin}
                     onChange={(e) => setFormData({ ...formData, gstin: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 outline-none"
+                    placeholder="e.g. 37AADPY7820R1ZQ"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 outline-none focus:border-sky-600"
                   />
                 </div>
                 <div>
@@ -917,29 +1311,32 @@ export default function CustomersView({
                     type="text"
                     value={formData.dl_number}
                     onChange={(e) => setFormData({ ...formData, dl_number: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 outline-none"
+                    placeholder="20B / 21B DL No."
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 outline-none focus:border-sky-600"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Address</label>
+                <label className="block font-semibold text-slate-700 mb-1">Address (Optional)</label>
                 <input
                   type="text"
                   value={formData.address}
                   onChange={(e) => setFormData({ ...formData, address: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 outline-none"
+                  placeholder="Street, Area, City"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 outline-none focus:border-sky-600"
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Email</label>
+                  <label className="block font-semibold text-slate-700 mb-1">Email (Optional)</label>
                   <input
                     type="email"
                     value={formData.email}
                     onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 outline-none"
+                    placeholder="customer@example.com"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 outline-none focus:border-sky-600"
                   />
                 </div>
                 <div>
@@ -951,18 +1348,19 @@ export default function CustomersView({
                     step="0.01"
                     value={formData.balance}
                     onChange={(e) => setFormData({ ...formData, balance: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 outline-none"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 outline-none focus:border-sky-600"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Notes</label>
+                <label className="block font-semibold text-slate-700 mb-1">Notes (Optional)</label>
                 <input
                   type="text"
                   value={formData.notes}
                   onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 outline-none"
+                  placeholder="Party code, special instructions, etc."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 outline-none focus:border-sky-600"
                 />
               </div>
 
@@ -987,37 +1385,243 @@ export default function CustomersView({
         </div>
       )}
 
-      {/* Customer Purchase History & Invoices Modal */}
-      {selectedCustomerDetail && (
+      {/* Customer Details, Contact Info, Pending Bills, Invoice & Payment History Modal */}
+      {selectedCustomerDetail && (() => {
+        const custInvoices = selectedCustomerDetail.invoices || [];
+        const custPendingBills =
+          selectedCustomerDetail.pending_bills ||
+          custInvoices.filter((inv) => Number(inv.balance_due || 0) > 0);
+        const custPayments = selectedCustomerDetail.payments || [];
+        const totalPaidComputed =
+          selectedCustomerDetail.total_paid !== undefined
+            ? Number(selectedCustomerDetail.total_paid)
+            : custInvoices.reduce((s, inv) => s + Number(inv.amount_paid || 0), 0);
+        const isArchived = selectedCustomerDetail.is_active === false;
+
+        return (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
-            <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+            <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-3">
               <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  {selectedCustomerDetail.name} — Purchase & Invoice History
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Phone: {selectedCustomerDetail.phone} • Total Purchases:{' '}
-                  <strong>{formatCurrency(selectedCustomerDetail.total_purchases, symbol)}</strong>{' '}
-                  • Pending Balance:{' '}
-                  <strong className="text-red-600">
-                    {formatCurrency(selectedCustomerDetail.balance, symbol)}
-                  </strong>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-base font-bold text-slate-900">
+                    {selectedCustomerDetail.name}
+                  </h3>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      isArchived
+                        ? 'bg-slate-200 text-slate-700'
+                        : 'bg-emerald-100 text-emerald-800'
+                    }`}
+                  >
+                    {isArchived ? 'Archived' : 'Active'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Customer Profile, Invoices, Pending Bills & Payment History
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedCustomerDetail(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openEditModal(selectedCustomerDetail)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  Edit Info
+                </button>
+                {Number(selectedCustomerDetail.balance || 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => openPaymentModal(selectedCustomerDetail)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <IndianRupee className="w-3.5 h-3.5" />
+                    Receive Payment
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedCustomerDetail(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
-            <div className="p-6 overflow-y-auto space-y-6 text-xs">
+            <div className="p-6 overflow-y-auto space-y-5 text-xs">
+              {/* Contact Information Card */}
+              <div className="bg-slate-50/80 border border-slate-200 rounded-xl p-4">
+                <h4 className="font-bold text-slate-700 uppercase tracking-wider text-[11px] mb-3">
+                  Contact & Directory Information
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <div className="flex items-start gap-2">
+                    <Phone className="w-3.5 h-3.5 text-sky-600 mt-0.5 shrink-0" />
+                    <div>
+                      <div className="text-[10px] uppercase text-slate-400 font-semibold">Phone</div>
+                      <div className="font-semibold text-slate-800">
+                        {selectedCustomerDetail.phone || 'Not provided'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <Mail className="w-3.5 h-3.5 text-sky-600 mt-0.5 shrink-0" />
+                    <div>
+                      <div className="text-[10px] uppercase text-slate-400 font-semibold">Email</div>
+                      <div className="font-semibold text-slate-800 break-all">
+                        {selectedCustomerDetail.email || 'Not provided'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <MapPin className="w-3.5 h-3.5 text-sky-600 mt-0.5 shrink-0" />
+                    <div>
+                      <div className="text-[10px] uppercase text-slate-400 font-semibold">Address</div>
+                      <div className="font-semibold text-slate-800">
+                        {selectedCustomerDetail.address || 'Not provided'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <Building2 className="w-3.5 h-3.5 text-sky-600 mt-0.5 shrink-0" />
+                    <div>
+                      <div className="text-[10px] uppercase text-slate-400 font-semibold">GST Number</div>
+                      <div className="font-mono font-semibold text-slate-800">
+                        {selectedCustomerDetail.gstin || 'Unregistered / N/A'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <FileText className="w-3.5 h-3.5 text-sky-600 mt-0.5 shrink-0" />
+                    <div>
+                      <div className="text-[10px] uppercase text-slate-400 font-semibold">Drug License No.</div>
+                      <div className="font-semibold text-slate-800">
+                        {selectedCustomerDetail.dl_number || 'Not provided'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <Calendar className="w-3.5 h-3.5 text-sky-600 mt-0.5 shrink-0" />
+                    <div>
+                      <div className="text-[10px] uppercase text-slate-400 font-semibold">Date Added</div>
+                      <div className="font-semibold text-slate-800">
+                        {formatDateShort(selectedCustomerDetail.created_at)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                {selectedCustomerDetail.notes && (
+                  <div className="mt-3 pt-2.5 border-t border-slate-200 text-slate-600">
+                    <span className="font-semibold text-slate-700">Notes: </span>
+                    {selectedCustomerDetail.notes}
+                  </div>
+                )}
+              </div>
+
+              {/* Financial Summary Cards (Reusing Existing Invoices & Payments Data) */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="p-3.5 rounded-xl bg-sky-50/70 border border-sky-200">
+                  <div className="text-[10px] font-bold uppercase text-sky-700">Total Purchases</div>
+                  <div className="text-base font-extrabold text-slate-900 mt-0.5">
+                    {formatCurrency(selectedCustomerDetail.total_purchases, symbol)}
+                  </div>
+                  <div className="text-[11px] text-slate-500">{custInvoices.length} invoice(s)</div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                  <div className="text-[10px] font-bold uppercase text-emerald-700">Total Amount Paid</div>
+                  <div className="text-base font-extrabold text-emerald-800 mt-0.5">
+                    {formatCurrency(totalPaidComputed, symbol)}
+                  </div>
+                  <div className="text-[11px] text-slate-500">{custPayments.length} settlement(s)</div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-red-50/70 border border-red-200">
+                  <div className="text-[10px] font-bold uppercase text-red-700">Outstanding Balance</div>
+                  <div className="text-base font-extrabold text-red-700 mt-0.5">
+                    {formatCurrency(selectedCustomerDetail.balance, symbol)}
+                  </div>
+                  <div className="text-[11px] text-slate-500">Current account due</div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200">
+                  <div className="text-[10px] font-bold uppercase text-amber-800">Pending Bills</div>
+                  <div className="text-base font-extrabold text-amber-900 mt-0.5">
+                    {custPendingBills.length} Bill(s)
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Due:{' '}
+                    {formatCurrency(
+                      custPendingBills.reduce((s, i) => s + Number(i.balance_due || 0), 0),
+                      symbol
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Pending Bills Section */}
+              {custPendingBills.length > 0 && (
+                <div>
+                  <h4 className="font-bold text-amber-800 uppercase tracking-wider mb-2 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5" />
+                    Pending Bills ({custPendingBills.length})
+                  </h4>
+                  <div className="border border-amber-200 rounded-xl overflow-hidden">
+                    <table className="w-full text-left">
+                      <thead className="bg-amber-50/80 text-amber-900 border-b border-amber-200">
+                        <tr>
+                          <th className="py-2 px-3">Invoice No</th>
+                          <th className="py-2 px-3">Date</th>
+                          <th className="py-2 px-3 text-right">Bill Total</th>
+                          <th className="py-2 px-3 text-right">Paid</th>
+                          <th className="py-2 px-3 text-right">Balance Due</th>
+                          <th className="py-2 px-3 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-amber-100">
+                        {custPendingBills.map((inv) => (
+                          <tr key={inv.id} className="hover:bg-amber-50/40">
+                            <td className="py-2 px-3 font-bold text-sky-700">{inv.invoice_number}</td>
+                            <td className="py-2 px-3 text-slate-600">{formatDateShort(inv.created_at)}</td>
+                            <td className="py-2 px-3 text-right font-semibold">
+                              {formatCurrency(inv.grand_total, symbol)}
+                            </td>
+                            <td className="py-2 px-3 text-right text-emerald-700">
+                              {formatCurrency(inv.amount_paid, symbol)}
+                            </td>
+                            <td className="py-2 px-3 text-right font-bold text-red-600">
+                              {formatCurrency(inv.balance_due, symbol)}
+                            </td>
+                            <td className="py-2 px-3 text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openPaymentModal(selectedCustomerDetail, inv)}
+                                  className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                                >
+                                  Pay Bill
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openReminderModalForInvoice(inv)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 font-semibold cursor-pointer"
+                                >
+                                  <Bell className="w-3 h-3" />
+                                  Remind
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Complete Invoice History */}
               <div>
                 <h4 className="font-bold text-slate-800 uppercase tracking-wider mb-2.5">
-                  Previous Invoices ({(selectedCustomerDetail.invoices || []).length})
+                  Invoice History ({custInvoices.length})
                 </h4>
                 <div className="border border-slate-200 rounded-xl overflow-hidden">
                   <table className="w-full text-left">
@@ -1033,14 +1637,14 @@ export default function CustomersView({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
-                      {(selectedCustomerDetail.invoices || []).length === 0 ? (
+                      {custInvoices.length === 0 ? (
                         <tr>
                           <td colSpan={7} className="py-8 text-center text-slate-400">
                             No invoices recorded for this customer yet.
                           </td>
                         </tr>
                       ) : (
-                        selectedCustomerDetail.invoices.map((inv) => (
+                        custInvoices.map((inv) => (
                           <tr key={inv.id} className="hover:bg-slate-50">
                             <td className="py-2.5 px-3 font-bold text-sky-700">
                               {inv.invoice_number}
@@ -1099,23 +1703,30 @@ export default function CustomersView({
                 </div>
               </div>
 
-              {(selectedCustomerDetail.payments || []).length > 0 && (
-                <div>
-                  <h4 className="font-bold text-slate-800 uppercase tracking-wider mb-2.5">
-                    Balance Settlement History
-                  </h4>
-                  <div className="border border-slate-200 rounded-xl overflow-hidden">
-                    <table className="w-full text-left">
-                      <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+              {/* Payment History */}
+              <div>
+                <h4 className="font-bold text-slate-800 uppercase tracking-wider mb-2.5">
+                  Payment History ({custPayments.length})
+                </h4>
+                <div className="border border-slate-200 rounded-xl overflow-hidden">
+                  <table className="w-full text-left">
+                    <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                      <tr>
+                        <th className="py-2 px-3">Date</th>
+                        <th className="py-2 px-3">Payment Mode</th>
+                        <th className="py-2 px-3">Reference Note</th>
+                        <th className="py-2 px-3 text-right">Amount Paid</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {custPayments.length === 0 ? (
                         <tr>
-                          <th className="py-2 px-3">Date</th>
-                          <th className="py-2 px-3">Payment Mode</th>
-                          <th className="py-2 px-3">Reference Note</th>
-                          <th className="py-2 px-3 text-right">Amount Paid</th>
+                          <td colSpan={4} className="py-6 text-center text-slate-400">
+                            No separate balance settlement payments recorded yet.
+                          </td>
                         </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200">
-                        {selectedCustomerDetail.payments.map((pay) => (
+                      ) : (
+                        custPayments.map((pay) => (
                           <tr key={pay.id}>
                             <td className="py-2 px-3 text-slate-600">
                               {formatDateTime(pay.created_at)}
@@ -1126,11 +1737,128 @@ export default function CustomersView({
                               {formatCurrency(pay.amount, symbol)}
                             </td>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
                 </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        );
+      })()}
+
+      {/* Safe Delete / Archive Customer Confirmation Modal */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden">
+            <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600" />
+                Remove / Archive Customer
+              </h3>
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="font-bold text-slate-900 text-sm">
+                  {deleteTarget.customer.name}
+                </div>
+                {deleteTarget.customer.phone && (
+                  <div className="text-slate-500 mt-0.5">Phone: {deleteTarget.customer.phone}</div>
+                )}
+              </div>
+
+              {deleteTarget.loading ? (
+                <div className="py-6 text-center text-slate-500">
+                  Checking invoices, payments, and outstanding balance...
+                </div>
+              ) : deleteTarget.detail?.can_delete ? (
+                <>
+                  <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900">
+                    <strong>Safe to delete:</strong> This customer has <strong>0 invoices</strong>,{' '}
+                    <strong>0 payment records</strong>, and{' '}
+                    <strong>{formatCurrency(0, symbol)}</strong> outstanding balance.
+                  </div>
+                  <p className="text-slate-600">
+                    You can permanently delete this customer from the directory, or archive them so you can restore them later.
+                  </p>
+                  <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget(null)}
+                      disabled={deleteTarget.processing}
+                      className="px-3.5 py-2 rounded-xl border border-slate-300 font-semibold text-slate-700 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deleteTarget.processing}
+                      onClick={() => handleToggleArchive(deleteTarget.customer, true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold cursor-pointer"
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                      Archive Instead
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deleteTarget.processing}
+                      onClick={() => handlePermanentDelete(deleteTarget.customer)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {deleteTarget.processing ? 'Deleting...' : 'Delete Permanently'}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 space-y-1.5">
+                    <div className="font-bold flex items-center gap-1.5 text-amber-900">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                      Permanent Deletion Blocked for Financial Safety
+                    </div>
+                    <p>
+                      This customer has existing financial records (
+                      <strong>{deleteTarget.detail?.invoice_count || 0} invoice(s)</strong>,{' '}
+                      <strong>{deleteTarget.detail?.payment_count || 0} payment(s)</strong>,{' '}
+                      Outstanding Balance:{' '}
+                      <strong>{formatCurrency(deleteTarget.customer.balance, symbol)}</strong>).
+                    </p>
+                    <p>
+                      To protect your billing history and dues ledger, please{' '}
+                      <strong>Archive / Deactivate</strong> this customer instead. All invoices, payments, and balances will remain intact.
+                    </p>
+                  </div>
+                  <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget(null)}
+                      disabled={deleteTarget.processing}
+                      className="px-4 py-2 rounded-xl border border-slate-300 font-semibold text-slate-700 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deleteTarget.processing}
+                      onClick={() => handleToggleArchive(deleteTarget.customer, true)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer"
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                      {deleteTarget.processing ? 'Archiving...' : 'Archive / Deactivate Customer'}
+                    </button>
+                  </div>
+                </>
               )}
             </div>
           </div>
