@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useCallback, Suspense, lazy } from 'react';
 import {
   LayoutDashboard,
   ShoppingCart,
@@ -67,13 +67,9 @@ export default function App() {
   const [authChecking, setAuthChecking] = useState(true);
   const [activeTab, setActiveTab] = useState('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const mainScrollRef = useRef(null);
 
   useEffect(() => {
-    if (mainScrollRef.current) {
-      mainScrollRef.current.scrollTo({ top: 0 });
-    }
-    window.scrollTo({ top: 0 });
+    window.scrollTo({ top: 0, behavior: 'instant' });
   }, [activeTab]);
 
   // Core synchronized database state
@@ -352,7 +348,7 @@ export default function App() {
       ];
 
   return (
-    <div className="min-h-dvh lg:h-dvh lg:overflow-hidden pharma-app-bg flex flex-col lg:flex-row pb-16 lg:pb-0">
+    <div className="min-h-dvh pharma-app-bg flex flex-col lg:pl-64 pb-16 lg:pb-0">
       {/* Mobile Header */}
       <div className="lg:hidden bg-white/95 backdrop-blur-md border-b border-slate-200 px-3 py-2.5 flex items-center justify-between sticky top-0 z-30 shadow-2xs">
         <div className="flex items-center gap-2">
@@ -403,9 +399,9 @@ export default function App() {
         />
       )}
 
-      {/* Sidebar Navigation (Fixed Full-Height Left Taskbar on Desktop & App, Slide Drawer on Mobile) */}
+      {/* Sidebar Navigation (Viewport-Fixed Left Taskbar on Desktop & App, Slide Drawer on Mobile) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-72 max-w-[82vw] h-dvh bg-white/98 backdrop-blur-md border-r border-slate-200/90 flex flex-col transition-transform duration-200 lg:translate-x-0 lg:static lg:h-dvh lg:w-64 shrink-0 shadow-xs overflow-hidden ${
+        className={`fixed inset-y-0 left-0 z-40 w-72 max-w-[82vw] h-dvh bg-white/98 backdrop-blur-md border-r border-slate-200/90 flex flex-col transition-transform duration-200 lg:translate-x-0 lg:w-64 shadow-xs overflow-hidden ${
           mobileMenuOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
         }`}
       >
@@ -426,7 +422,7 @@ export default function App() {
         </div>
 
         {/* Navigation Links (Flex-fill & internally scrollable on very short viewports) */}
-        <nav className="flex-1 min-h-0 overflow-y-auto px-3 py-2.5 space-y-1">
+        <nav className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-2.5 space-y-1">
           {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -538,10 +534,10 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Main Content Area (Independent Scrollable Right Panel on Desktop & App) */}
-      <div className="flex-1 flex flex-col min-w-0 lg:h-dvh lg:overflow-hidden">
+      {/* Main Content Area (Native Window Scrolling on Right Panel for Accurate Mouse Wheel Control) */}
+      <div className="flex-1 flex flex-col min-w-0 min-h-dvh">
         {/* Top Desktop Bar */}
-        <header className="shrink-0 bg-white/90 backdrop-blur-md border-b border-slate-200/90 px-3 sm:px-6 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2.5 sticky top-0 lg:static z-20 shadow-2xs">
+        <header className="bg-white/95 backdrop-blur-md border-b border-slate-200/90 px-3 sm:px-6 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2.5 sticky top-0 z-20 shadow-2xs">
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-bold text-slate-900 truncate">
               {NAV_ITEMS.find((n) => n.id === activeTab)?.label || 'Vestas Pharmaceuticals'}
@@ -621,8 +617,8 @@ export default function App() {
           </div>
         </header>
 
-        {/* Scrollable Right Panel Content */}
-        <div ref={mainScrollRef} className="flex-1 min-h-0 lg:overflow-y-auto flex flex-col">
+        {/* Right Panel Content */}
+        <div className="flex-1 flex flex-col">
           {/* Notification Banner when Offline or Just Synchronized */}
           {syncBannerMessage && (
             <div className="mx-3 sm:mx-6 mt-3 p-3 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center justify-between shadow-sm">
