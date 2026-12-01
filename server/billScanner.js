@@ -347,109 +347,81 @@ export async function scanBillImage(imageInput, apiKey = '', options = {}) {
 }
 
 /**
- * High precision Multimodal Vision parser using Google Gemini API (supports all images + PDF bills)
+ * High-speed, high-precision Multimodal Vision parser using Google Gemini API (supports all images + PDF bills)
  */
 async function parseWithGeminiVision(fileBuffer, apiKey, mimeType = 'image/jpeg') {
   const base64Data = fileBuffer.toString('base64');
 
-  const prompt = `
-You are a senior Indian pharmaceutical billing and GST invoice OCR auditor. Carefully read EVERY line item in this uploaded bill (${mimeType}) — whether printed, scanned, photographed, skewed, or multi-page PDF.
-Extract ALL details accurately into pure JSON conforming to this exact schema:
-{
-  "invoice_number": "string",
-  "invoice_date": "YYYY-MM-DD",
-  "invoice_type": "Credit or Cash",
-  "party_name": "string",
-  "party_address": "string",
-  "party_phone": "string",
-  "party_gstin": "string",
-  "party_dl": "string",
-  "items": [
+  const prompt = `Extract Indian pharmacy GST bill (${mimeType}) into pure JSON only:
+{"invoice_number":"","invoice_date":"YYYY-MM-DD","invoice_type":"Credit","party_name":"","party_address":"","party_phone":"","party_gstin":"","party_dl":"","items":[{"product_name":"","mfg":"","packing":"1*10","hsn_code":"3004","batch_number":"","expiry_date":"YYYY-MM-DD","quantity":0,"free_quantity":0,"purchase_price":0,"selling_price":0,"mrp":0,"gst_percentage":12,"line_total":0}],"subtotal":0,"tax_amount":0,"grand_total":0}
+Convert MM/YY expiry (e.g. 04/28) to YYYY-MM-DD (2028-04-30). Default HSN to 3004 if blank. Extract every row on the bill; never invent rows. JSON only.`;
+
+  // Try fastest active Gemini Vision models with minimal/zero thinking overhead (~2-3s total!)
+  const candidateConfigs = [
     {
-      "product_name": "string",
-      "sku": "string",
-      "mfg": "string",
-      "packing": "string",
-      "hsn_code": "string",
-      "batch_number": "string",
-      "expiry_date": "YYYY-MM-DD",
-      "quantity": number,
-      "free_quantity": number,
-      "total_quantity": number,
-      "purchase_price": number,
-      "selling_price": number,
-      "mrp": number,
-      "gst_percentage": number,
-      "taxable_amount": number,
-      "gst_amount": number,
-      "line_total": number
-    }
-  ],
-  "subtotal": number,
-  "tax_amount": number,
-  "grand_total": number
-}
-Rules:
-- Convert expiry dates like "04/28" or "Mar-28" into "2028-04-30" or "2028-03-31".
-- If HSN is missing, use "3004".
-- Extract EVERY medicine row present on the bill; never invent items that are not on the bill.
-- If selling_price/PTR is not separately listed, set selling_price equal to purchase_price or rate.
-- Output ONLY valid JSON without markdown code fences or extra text.
-`;
-
-  const payload = {
-    contents: [
-      {
-        parts: [
-          { text: prompt },
-          {
-            inline_data: {
-              mime_type: mimeType,
-              data: base64Data,
-            },
-          },
-        ],
+      model: 'gemini-3-flash-preview',
+      generationConfig: {
+        temperature: 0,
+        response_mime_type: 'application/json',
+        thinkingConfig: { thinkingLevel: 'minimal' },
       },
-    ],
-    generationConfig: {
-      temperature: 0.1,
-      response_mime_type: 'application/json',
     },
-  };
-
-  // Try active Gemini Vision models in priority order
-  const candidateModels = [
-    'gemini-3-flash-preview',
-    'gemini-3.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-flash-latest',
+    {
+      model: 'gemini-3.1-flash-lite',
+      generationConfig: {
+        temperature: 0,
+        response_mime_type: 'application/json',
+        thinkingConfig: { thinkingBudget: 0 },
+      },
+    },
+    {
+      model: 'gemini-3.5-flash',
+      generationConfig: {
+        temperature: 0,
+        response_mime_type: 'application/json',
+      },
+    },
   ];
 
   let lastErr = null;
-  for (const modelName of candidateModels) {
+  for (const cfg of candidateConfigs) {
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${cfg.model}:generateContent?key=${encodeURIComponent(
         apiKey
       )}`;
       const resp = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: prompt },
+                {
+                  inline_data: {
+                    mime_type: mimeType,
+                    data: base64Data,
+                  },
+                },
+              ],
+            },
+          ],
+          generationConfig: cfg.generationConfig,
+        }),
       });
 
       if (!resp.ok) {
-        lastErr = new Error(`Model ${modelName} returned HTTP ${resp.status}`);
+        lastErr = new Error(`Model ${cfg.model} returned HTTP ${resp.status}`);
         continue;
       }
 
       const data = await resp.json();
       const rawOutput = data?.candidates?.[0]?.content?.parts?.[0]?.text;
       if (!rawOutput) {
-        lastErr = new Error(`Model ${modelName} returned empty content`);
+        lastErr = new Error(`Model ${cfg.model} returned empty content`);
         continue;
       }
 
-      // Strip accidental markdown code fences if present
       const cleanJson = rawOutput
         .trim()
         .replace(/^```(?:json)?\s*/i, '')

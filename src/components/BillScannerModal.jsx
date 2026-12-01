@@ -45,7 +45,7 @@ export default function BillScannerModal({ onClose, onStockUpdated, settings = {
       const img = new Image();
       img.onload = () => {
         try {
-          const MAX_DIM = 1800;
+          const MAX_DIM = 1280;
           let { width, height } = img;
           if (width > MAX_DIM || height > MAX_DIM) {
             const scale = MAX_DIM / Math.max(width, height);
@@ -59,7 +59,7 @@ export default function BillScannerModal({ onClose, onStockUpdated, settings = {
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(0, 0, width, height);
           ctx.drawImage(img, 0, 0, width, height);
-          const optimizedDataUrl = canvas.toDataURL('image/jpeg', 0.86);
+          const optimizedDataUrl = canvas.toDataURL('image/jpeg', 0.8);
           resolve({
             dataUrl: optimizedDataUrl,
             mimeType: 'image/jpeg',

@@ -264,6 +264,9 @@ app.post('/api/catalog/reset-official', authenticateToken, requireOwner, async (
   }
 });
 
+// In-memory cache for backend OCR API key (avoids extra DB round-trip on warm scans)
+let cachedOcrApiKey = '';
+
 // Smart Bill Image & PDF OCR Scanner (Backend-Managed AI Vision Key — Accepts All Image Formats & PDFs)
 app.post('/api/inventory/scan-bill-image', authenticateToken, async (req, res) => {
   try {
@@ -271,11 +274,12 @@ app.post('/api/inventory/scan-bill-image', authenticateToken, async (req, res) =
     if (!image) {
       return res.status(400).json({ error: 'Bill image or PDF data (base64) is required.' });
     }
-    const db = await getDb();
-    let backendApiKey = (process.env.GEMINI_API_KEY || '').trim();
+    let backendApiKey = (process.env.GEMINI_API_KEY || cachedOcrApiKey || '').trim();
     if (!backendApiKey) {
+      const db = await getDb();
       const sRes = await db.query('SELECT gemini_api_key FROM settings WHERE id = 1');
       backendApiKey = (sRes.rows?.[0]?.gemini_api_key || '').trim();
+      if (backendApiKey) cachedOcrApiKey = backendApiKey;
     }
     const parsed = await scanBillImage(image, backendApiKey, { mimeType, fileName });
     res.json(parsed);
@@ -296,6 +300,7 @@ app.put('/api/inventory/ocr-config', authenticateToken, requireOwner, async (req
     await db.query('UPDATE settings SET gemini_api_key = $1, updated_at = CURRENT_TIMESTAMP WHERE id = 1', [
       cleanKey,
     ]);
+    cachedOcrApiKey = cleanKey;
     res.json({ success: true, configured: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
