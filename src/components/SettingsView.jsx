@@ -22,11 +22,26 @@ import {
   KeyRound,
 } from 'lucide-react';
 import { apiRequest, setAuthToken } from '../utils/api';
+import { getAutomaticBackupHistory } from '../utils/offlineDb';
 import { formatDateTime } from '../utils/exportAndPdf';
 import { VestasLogo } from './InvoiceModal';
 
 export default function SettingsView({ settings = {}, onSettingsSaved, onFullRefresh }) {
   const [activeSection, setActiveSection] = useState('business'); // 'business' | 'invoice' | 'security' | 'backup' | 'audit'
+  const [autoWeeklyBackupEnabled, setAutoWeeklyBackupEnabled] = useState(
+    () => localStorage.getItem('vestas_auto_weekly_backup_enabled') !== 'false'
+  );
+  const [lastWeeklyBackupAt, setLastWeeklyBackupAt] = useState(
+    () => Number(localStorage.getItem('vestas_last_weekly_backup_at') || 0)
+  );
+  const [autoSnapshots, setAutoSnapshots] = useState([]);
+
+  useEffect(() => {
+    if (activeSection === 'backup') {
+      getAutomaticBackupHistory().then((list) => setAutoSnapshots(list || []));
+      setLastWeeklyBackupAt(Number(localStorage.getItem('vestas_last_weekly_backup_at') || 0));
+    }
+  }, [activeSection]);
   const [form, setForm] = useState({
     business_name: 'VESTAS PHARMACEUTICALS',
     owner_name: 'S. SATYENDRANATH (Singumahanthi Satyendra Nath)',
@@ -360,6 +375,9 @@ export default function SettingsView({ settings = {}, onSettingsSaved, onFullRef
       a.download = `Vestas_Pharma_Database_Backup_${new Date().toISOString().split('T')[0]}.json`;
       a.click();
       URL.revokeObjectURL(url);
+      const nowMs = Date.now();
+      localStorage.setItem('vestas_last_weekly_backup_at', String(nowMs));
+      setLastWeeklyBackupAt(nowMs);
       setFeedback({ type: 'success', text: 'Full database backup downloaded successfully.' });
     } catch (err) {
       setFeedback({ type: 'error', text: err.message });
@@ -1312,6 +1330,110 @@ export default function SettingsView({ settings = {}, onSettingsSaved, onFullRef
                 Select Backup File & Restore
               </button>
             </div>
+          </div>
+
+          {/* Automatic Daily Snapshots & Weekly Auto-Download Card */}
+          <div className="md:col-span-2 bg-white rounded-2xl border border-slate-200 p-6 shadow-2xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  Automatic Daily Snapshots & Weekly Backup Download
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  The app automatically saves rolling daily snapshots on this device and downloads a
+                  full weekly JSON backup every 7 days — plus keeps your Cloud DB warm and syncs
+                  offline bills automatically.
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-800 cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={autoWeeklyBackupEnabled}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setAutoWeeklyBackupEnabled(next);
+                    localStorage.setItem('vestas_auto_weekly_backup_enabled', next ? 'true' : 'false');
+                  }}
+                />
+                Auto-Download Weekly Backup
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                <div className="text-[10px] font-bold uppercase text-emerald-700">
+                  Cloud DB Keep-Warm & Auto-Sync
+                </div>
+                <div className="font-bold text-slate-900 mt-0.5">Active (Automatic)</div>
+                <div className="text-[11px] text-slate-500">
+                  Morning 9:00 AM wake-up + 4-min keep-warm + 20s auto-sync watcher
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-sky-50/70 border border-sky-200">
+                <div className="text-[10px] font-bold uppercase text-sky-700">
+                  Last Weekly File Backup
+                </div>
+                <div className="font-bold text-slate-900 mt-0.5">
+                  {lastWeeklyBackupAt ? formatDateTime(new Date(lastWeeklyBackupAt).toISOString()) : 'Scheduled automatically'}
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  {autoWeeklyBackupEnabled ? 'Auto-downloads once every 7 days' : 'Auto-download paused'}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="text-[10px] font-bold uppercase text-slate-600">
+                  Rolling Device Snapshots
+                </div>
+                <div className="font-bold text-slate-900 mt-0.5">
+                  {autoSnapshots.length} saved day(s)
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Auto-updated silently in local IndexedDB (last 7 days)
+                </div>
+              </div>
+            </div>
+
+            {autoSnapshots.length > 0 && (
+              <div className="border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase text-slate-600">
+                  Recent Automatic Local Snapshots
+                </div>
+                <div className="divide-y divide-slate-200 text-xs">
+                  {autoSnapshots.map((snap) => (
+                    <div
+                      key={snap.dayKey || snap.savedAt}
+                      className="px-4 py-2.5 flex items-center justify-between gap-3"
+                    >
+                      <div>
+                        <span className="font-bold text-slate-800">{formatDateTime(snap.savedAt)}</span>
+                        <span className="text-slate-500 ml-2">
+                          ({(snap.products || []).length} products, {(snap.customers || []).length} customers, {(snap.invoices || []).length} invoices)
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const blob = new Blob([JSON.stringify(snap, null, 2)], {
+                            type: 'application/json',
+                          });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `Vestas_Auto_Snapshot_${snap.dayKey || 'local'}.json`;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 font-semibold cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Download
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

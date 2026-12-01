@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from 'react';
 import {
   LayoutDashboard,
   ShoppingCart,
@@ -36,6 +36,7 @@ import {
   setSimulatedOffline,
   getPendingSyncQueue,
   getSyncHistory,
+  saveAutomaticLocalBackup,
 } from './utils/offlineDb';
 import LoginView from './components/LoginView';
 import DashboardView from './components/DashboardView';
@@ -170,8 +171,11 @@ export default function App() {
     }
   }, [refreshSyncQueueState]);
 
+  const syncingRef = useRef(false);
+
   const handleRunSync = useCallback(async () => {
-    if (isBrowserOffline()) return;
+    if (isBrowserOffline() || syncingRef.current) return;
+    syncingRef.current = true;
     setSyncing(true);
     try {
       const res = await synchronizeOfflineQueue();
@@ -185,9 +189,124 @@ export default function App() {
     } catch (err) {
       console.error('Offline sync error:', err);
     } finally {
+      syncingRef.current = false;
       setSyncing(false);
     }
   }, [fetchAllCoreData]);
+
+  // 1. Automatic Cloud DB Pre-Warm & Keep-Warm (prevents Neon idle sleep while app is open)
+  useEffect(() => {
+    const pingHealth = () => {
+      if (isBrowserOffline()) return;
+      if (document.visibilityState === 'hidden') return;
+      fetch('/api/health', { method: 'GET', cache: 'no-store' }).catch(() => {});
+    };
+
+    // Wake DB immediately on first page load (even while on Login screen)
+    pingHealth();
+
+    // Keep Neon compute warm every 4 minutes while the tab is open during shop hours
+    const keepWarmInterval = setInterval(pingHealth, 4 * 60 * 1000);
+
+    // Immediately wake DB when returning to the browser tab
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        pingHealth();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(keepWarmInterval);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  // 2. Automatic Background Offline Sync Watcher (retries every 20s whenever pending items exist)
+  useEffect(() => {
+    if (!user || pendingQueue.length === 0) return;
+
+    const tryAutoSync = async () => {
+      if (isSimulatedOffline() || syncingRef.current) return;
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        const res = await fetch('/api/health', {
+          method: 'GET',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        if (res.ok) {
+          setIsOffline(false);
+          await handleRunSync();
+        }
+      } catch {
+        // Still offline — will automatically retry in 20s
+      }
+    };
+
+    const syncInterval = setInterval(tryAutoSync, 20000);
+    window.addEventListener('focus', tryAutoSync);
+    return () => {
+      clearInterval(syncInterval);
+      window.removeEventListener('focus', tryAutoSync);
+    };
+  }, [user, pendingQueue.length, handleRunSync]);
+
+  // 3. Automatic Daily Local Snapshot + Automatic Weekly JSON Backup Download (Owner only)
+  useEffect(() => {
+    if (!user || user.role === 'worker') return;
+
+    // Always maintain silent rolling 7-day automatic snapshots in IndexedDB
+    saveAutomaticLocalBackup();
+
+    const WEEKLY_ENABLED_KEY = 'vestas_auto_weekly_backup_enabled';
+    const WEEKLY_LAST_KEY = 'vestas_last_weekly_backup_at';
+    const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+    if (localStorage.getItem(WEEKLY_ENABLED_KEY) === 'false') return;
+    if (isBrowserOffline()) return;
+
+    const lastAt = Number(localStorage.getItem(WEEKLY_LAST_KEY) || 0);
+    if (lastAt && Date.now() - lastAt < SEVEN_DAYS_MS) return;
+
+    let triggered = false;
+    const triggerWeeklyAutoDownload = async () => {
+      if (triggered || isBrowserOffline()) return;
+      triggered = true;
+      try {
+        // Record timestamp first to guarantee it never double-triggers across tabs
+        localStorage.setItem(WEEKLY_LAST_KEY, String(Date.now()));
+        const data = await apiRequest('/api/backup');
+        const dateStamp = new Date().toISOString().split('T')[0];
+        const fileName = `Vestas_Auto_Weekly_Backup_${dateStamp}.json`;
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        setSyncBannerMessage(`Automatic weekly backup saved to your device (${fileName}).`);
+        setTimeout(() => setSyncBannerMessage(null), 6000);
+      } catch {
+        // If fetch failed (e.g. offline), clear timestamp so it tries again next time online
+        if (lastAt) {
+          localStorage.setItem(WEEKLY_LAST_KEY, String(lastAt));
+        } else {
+          localStorage.removeItem(WEEKLY_LAST_KEY);
+        }
+      }
+    };
+
+    // Wait for the Owner's first click so the browser always permits the automatic download
+    window.addEventListener('pointerdown', triggerWeeklyAutoDownload, { once: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', triggerWeeklyAutoDownload);
+    };
+  }, [user]);
 
   // Listen for online/offline events & sync queue updates
   useEffect(() => {

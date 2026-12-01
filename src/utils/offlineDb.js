@@ -145,6 +145,7 @@ let autoBackupTimer = null;
 
 /**
  * Automatic Local Backup in IndexedDB (debounced so it never blocks active UI operations)
+ * Also maintains a rolling 7-day automatic snapshot history in IndexedDB.
  */
 export function saveAutomaticLocalBackup() {
   if (autoBackupTimer) {
@@ -159,18 +160,37 @@ export function saveAutomaticLocalBackup() {
         idbGetAll('invoices'),
         idbGetAll('stock_movements'),
       ]);
-      await idbSetKv('auto_backup_snapshot', {
-        savedAt: new Date().toISOString(),
+      const savedAt = new Date().toISOString();
+      const dayKey = savedAt.slice(0, 10);
+      const snapshot = {
+        savedAt,
+        dayKey,
         settings,
         products,
         customers,
         invoices,
         stock_movements,
-      });
+      };
+      await idbSetKv('auto_backup_snapshot', snapshot);
+
+      // Keep rolling last 7 daily snapshots automatically
+      const existingHistory = (await idbGetKv('auto_backup_history', [])) || [];
+      const filtered = existingHistory.filter((item) => item && item.dayKey !== dayKey);
+      const nextHistory = [snapshot, ...filtered].slice(0, 7);
+      await idbSetKv('auto_backup_history', nextHistory);
     } catch {
       // ignore
     }
   }, 4000);
+}
+
+export async function getAutomaticBackupHistory() {
+  try {
+    const list = await idbGetKv('auto_backup_history', []);
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
 }
 
 /**
