@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from 'react';
 import {
   LayoutDashboard,
   ShoppingCart,
@@ -67,6 +67,14 @@ export default function App() {
   const [authChecking, setAuthChecking] = useState(true);
   const [activeTab, setActiveTab] = useState('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const mainScrollRef = useRef(null);
+
+  useEffect(() => {
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTo({ top: 0 });
+    }
+    window.scrollTo({ top: 0 });
+  }, [activeTab]);
 
   // Core synchronized database state
   const [settings, setSettings] = useState({});
@@ -344,7 +352,7 @@ export default function App() {
       ];
 
   return (
-    <div className="min-h-dvh pharma-app-bg flex flex-col lg:flex-row pb-16 lg:pb-0">
+    <div className="min-h-dvh lg:h-dvh lg:overflow-hidden pharma-app-bg flex flex-col lg:flex-row pb-16 lg:pb-0">
       {/* Mobile Header */}
       <div className="lg:hidden bg-white/95 backdrop-blur-md border-b border-slate-200 px-3 py-2.5 flex items-center justify-between sticky top-0 z-30 shadow-2xs">
         <div className="flex items-center gap-2">
@@ -395,69 +403,69 @@ export default function App() {
         />
       )}
 
-      {/* Sidebar Navigation */}
+      {/* Sidebar Navigation (Fixed Full-Height Left Taskbar on Desktop & App, Slide Drawer on Mobile) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-72 max-w-[82vw] bg-white/98 backdrop-blur-md border-r border-slate-200/90 flex flex-col justify-between transition-transform duration-200 lg:translate-x-0 lg:static lg:w-64 shrink-0 shadow-xs overflow-y-auto ${
+        className={`fixed inset-y-0 left-0 z-40 w-72 max-w-[82vw] h-dvh bg-white/98 backdrop-blur-md border-r border-slate-200/90 flex flex-col transition-transform duration-200 lg:translate-x-0 lg:static lg:h-dvh lg:w-64 shrink-0 shadow-xs overflow-hidden ${
           mobileMenuOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
         }`}
       >
-        <div>
-          {/* Official Brand Header with Vestas Double-Triangle Logo */}
-          <div className="px-5 py-4 border-b border-slate-100 flex flex-col items-center text-center bg-gradient-to-b from-white to-slate-50/60">
-            <VestasLogo logoUrl={settings.logo_url} size="md" variant="full" />
-            {isWorker ? (
-              <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border bg-emerald-50 text-emerald-800 border-emerald-200">
-                <Users className="w-3 h-3 text-emerald-600" />
-                Counter Staff Edition
-              </div>
-            ) : (
-              <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border bg-sky-50 text-sky-800 border-sky-200">
-                <Crown className="w-3 h-3 text-amber-600" />
-                Single Owner Edition
-              </div>
-            )}
-          </div>
-
-          {/* Navigation Links */}
-          <nav className="p-3 space-y-1">
-            {visibleNavItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveTab(item.id);
-                    setMobileMenuOpen(false);
-                  }}
-                  className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-semibold transition cursor-pointer ${
-                    isActive
-                      ? 'bg-sky-600 text-white shadow-xs'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                  }`}
-                >
-                  <span className="flex items-center gap-3">
-                    <Icon className={`w-4 h-4 ${isActive ? 'text-white' : 'text-slate-500'}`} />
-                    {item.label}
-                  </span>
-                  {item.id === 'inventory' && alertCount > 0 && (
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        isActive ? 'bg-white text-slate-900' : 'bg-amber-100 text-amber-800'
-                      }`}
-                    >
-                      {alertCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+        {/* Official Brand Header with Vestas Double-Triangle Logo */}
+        <div className="shrink-0 px-4 py-3 border-b border-slate-100 flex flex-col items-center text-center bg-gradient-to-b from-white to-slate-50/60">
+          <VestasLogo logoUrl={settings.logo_url} size="md" variant="full" />
+          {isWorker ? (
+            <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border bg-emerald-50 text-emerald-800 border-emerald-200">
+              <Users className="w-3 h-3 text-emerald-600" />
+              Counter Staff Edition
+            </div>
+          ) : (
+            <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border bg-sky-50 text-sky-800 border-sky-200">
+              <Crown className="w-3 h-3 text-amber-600" />
+              Single Owner Edition
+            </div>
+          )}
         </div>
 
-        {/* Bottom User, Download App & Offline/Online Sync Status */}
-        <div className="p-4 border-t border-slate-100 space-y-3">
+        {/* Navigation Links (Flex-fill & internally scrollable on very short viewports) */}
+        <nav className="flex-1 min-h-0 overflow-y-auto px-3 py-2.5 space-y-1">
+          {visibleNavItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                  isActive
+                    ? 'bg-sky-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <span className="flex items-center gap-3 min-w-0">
+                  <Icon
+                    className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-500'}`}
+                  />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {item.id === 'inventory' && alertCount > 0 && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                      isActive ? 'bg-white text-slate-900' : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {alertCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Bottom User, Download App & Offline/Online Sync Status (Anchored cleanly at bottom) */}
+        <div className="shrink-0 p-3 border-t border-slate-100 space-y-2 bg-white">
           {/* Download / Install App Card */}
           <button
             type="button"
@@ -471,16 +479,18 @@ export default function App() {
             }}
             className="w-full p-2.5 rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-700 hover:to-indigo-700 text-white text-xs font-bold flex items-center justify-between shadow-xs transition cursor-pointer"
           >
-            <span className="flex items-center gap-2">
+            <span className="flex items-center gap-2 min-w-0">
               <Smartphone className="w-4 h-4 text-amber-300 shrink-0" />
-              <span>{isAppInstalled ? 'App Installed (Guide)' : 'Download Mobile / PC App'}</span>
+              <span className="truncate">
+                {isAppInstalled ? 'App Installed (Guide)' : 'Download Mobile / PC App'}
+              </span>
             </span>
             <Download className="w-4 h-4 shrink-0" />
           </button>
 
           <div
             onClick={() => setSyncModalOpen(true)}
-            className={`p-3 rounded-xl border text-[11px] cursor-pointer transition ${
+            className={`p-2.5 rounded-xl border text-[11px] cursor-pointer transition ${
               isOffline
                 ? 'bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100/70'
                 : 'bg-emerald-50/80 border-emerald-200/80 text-emerald-800 hover:bg-emerald-100/60'
@@ -508,7 +518,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center justify-between px-1">
+          <div className="flex items-center justify-between px-1 pt-0.5">
             <div className="min-w-0">
               <div className="text-xs font-bold text-slate-800 truncate">{user.fullName}</div>
               <div className="text-[11px] text-slate-500">
@@ -518,7 +528,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleLogout}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-red-600 hover:bg-red-50 transition cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-red-600 hover:bg-red-50 transition cursor-pointer shrink-0"
               title="Secure Logout"
             >
               <LogOut className="w-4 h-4" />
@@ -528,10 +538,10 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
+      {/* Main Content Area (Independent Scrollable Right Panel on Desktop & App) */}
+      <div className="flex-1 flex flex-col min-w-0 lg:h-dvh lg:overflow-hidden">
         {/* Top Desktop Bar */}
-        <header className="bg-white/90 backdrop-blur-md border-b border-slate-200/90 px-3 sm:px-6 py-2.5 sm:py-3.5 flex flex-wrap items-center justify-between gap-2.5 sticky top-0 z-20 shadow-2xs">
+        <header className="shrink-0 bg-white/90 backdrop-blur-md border-b border-slate-200/90 px-3 sm:px-6 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2.5 sticky top-0 lg:static z-20 shadow-2xs">
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-bold text-slate-900 truncate">
               {NAV_ITEMS.find((n) => n.id === activeTab)?.label || 'Vestas Pharmaceuticals'}
@@ -611,21 +621,23 @@ export default function App() {
           </div>
         </header>
 
-        {/* Notification Banner when Offline or Just Synchronized */}
-        {syncBannerMessage && (
-          <div className="mx-3 sm:mx-6 mt-3 p-3 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center justify-between shadow-sm">
-            <span>✓ {syncBannerMessage}</span>
-            <button
-              type="button"
-              onClick={() => setSyncBannerMessage(null)}
-              className="p-1 hover:opacity-80 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
+        {/* Scrollable Right Panel Content */}
+        <div ref={mainScrollRef} className="flex-1 min-h-0 lg:overflow-y-auto flex flex-col">
+          {/* Notification Banner when Offline or Just Synchronized */}
+          {syncBannerMessage && (
+            <div className="mx-3 sm:mx-6 mt-3 p-3 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center justify-between shadow-sm">
+              <span>✓ {syncBannerMessage}</span>
+              <button
+                type="button"
+                onClick={() => setSyncBannerMessage(null)}
+                className="p-1 hover:opacity-80 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
 
-        <main className="p-2.5 sm:p-6 max-w-[1600px] w-full mx-auto flex-1">
+          <main className="p-2.5 sm:p-5 lg:p-6 max-w-[1600px] w-full mx-auto flex-1">
           <Suspense
             fallback={
               <div className="py-16 text-center text-xs font-semibold text-slate-500">
@@ -699,7 +711,8 @@ export default function App() {
                 />
               ) : null)}
           </Suspense>
-        </main>
+          </main>
+        </div>
       </div>
 
       {/* Mobile Bottom Thumb-Friendly Navigation Bar */}
