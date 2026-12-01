@@ -518,12 +518,14 @@ async function initializeSchema(db) {
   // Clean state: ensure no dummy customers exist
   // Customers will be added directly by the owner for real clients/chemists
 
-  // Seed the full 27 official Vestas catalog if not already populated
-  const vestasCheck = await db.query(
-    "SELECT COUNT(*) as count FROM products WHERE name IN ('BONEHEAL-D3', 'CAPIDOL', 'CEFSTAS inj', 'MOXIVEST-CV')"
-  );
+  // Seed the full 27 official Vestas catalog ONLY on a brand-new completely empty database
+  // (NEVER wipe existing invoices, customers, or modified product names!)
+  const [prodTotalRes, invTotalRes] = await Promise.all([
+    db.query('SELECT COUNT(*) as count FROM products'),
+    db.query('SELECT COUNT(*) as count FROM invoices'),
+  ]);
 
-  if (Number(vestasCheck.rows[0].count) < 4) {
+  if (Number(prodTotalRes.rows[0].count) === 0 && Number(invTotalRes.rows[0].count) === 0) {
     await resetToOfficialVestasCatalog(db);
   }
 }
