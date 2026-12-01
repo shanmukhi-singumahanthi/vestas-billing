@@ -232,38 +232,6 @@ export default function ProductsView({ products = [], settings = {}, onRefresh, 
     }
   };
 
-  const [isResetting, setIsResetting] = useState(false);
-
-  const handleResetOfficialCatalog = async () => {
-    if (
-      !window.confirm(
-        'Are you sure you want to load all 27 official Vestas Pharmaceuticals products (items 1-27)? All dummy data, old invoices, customer dues, and financial reports will be completely wiped for a clean fresh start.'
-      )
-    ) {
-      return;
-    }
-    setIsResetting(true);
-    setFeedback(null);
-    try {
-      const res = await apiRequest('/api/catalog/reset-official', { method: 'POST' });
-      try {
-        await idbReplaceAll('invoices', []);
-        await idbReplaceAll('customers', []);
-      } catch {
-        // non-blocking for browser offline storage
-      }
-      setFeedback({
-        type: 'success',
-        text: res.message || 'All 27 official Vestas products loaded! Invoices and customer dues reset to zero.',
-      });
-      onRefresh();
-    } catch (err) {
-      setFeedback({ type: 'error', text: err.message || 'Failed to reset catalog.' });
-    } finally {
-      setIsResetting(false);
-    }
-  };
-
   const handleExportExcel = () => {
     const rows = filteredProducts.map((p) => {
       const row = {
@@ -357,16 +325,6 @@ export default function ProductsView({ products = [], settings = {}, onRefresh, 
               >
                 <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
                 Import Template
-              </button>
-              <button
-                type="button"
-                disabled={isResetting}
-                onClick={handleResetOfficialCatalog}
-                title="Reload official 13 Vestas medicines price card"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-900 transition cursor-pointer disabled:opacity-50"
-              >
-                <RotateCcw className={`w-3.5 h-3.5 text-amber-700 ${isResetting ? 'animate-spin' : ''}`} />
-                {isResetting ? 'Reloading...' : 'Official Price List'}
               </button>
               <button
                 type="button"
