@@ -149,6 +149,7 @@ async function handleOfflineRequest(endpoint, method, body) {
       address:
         '27-18-92/A, 1st Floor, Ganesh Complex, Congress Office Road, Governorpet, Vijayawada, Andhra Pradesh - 520002',
       phone: '9603033345',
+      landline: '0866-3569652',
       email: 'ssatyendranth@gmail.com',
       gstin: '37BHCPS0456G1ZB',
       dl_no_1: 'AP/VJA/20B/104928',

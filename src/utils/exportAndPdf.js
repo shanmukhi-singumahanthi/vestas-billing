@@ -76,6 +76,7 @@ export async function downloadInvoicePDF(invoice, settings = {}, format = 'A4') 
   const tagline = settings.tagline || 'Pharmaceutical Distributors & Wholesale Chemists';
   const address = settings.address || '27-18-92/A, 1st Floor, Ganesh Complex, Congress Office Road, Governorpet, Vijayawada - 520002';
   const phone = settings.phone || '9603033345';
+  const landline = settings.landline || '';
   const email = settings.email || 'ssatyendranth@gmail.com';
   const gstin = settings.gstin || '37BHCPS0456G1ZB';
   const dl1 = settings.dl_no_1 || 'AP/VJA/20B/104928';
@@ -103,7 +104,7 @@ export async function downloadInvoicePDF(invoice, settings = {}, format = 'A4') 
     doc.text(addrLines, 40, y, { align: 'center' });
     y += addrLines.length * 3.2;
 
-    doc.text(`Ph: ${phone} | GSTIN: ${gstin}`, 40, y, { align: 'center' });
+    doc.text(`Ph: ${phone}${landline ? ` | LL: ${landline}` : ''} | GSTIN: ${gstin}`, 40, y, { align: 'center' });
     y += 3.5;
     doc.text(`DL: ${dl1}, ${dl2}`, 40, y, { align: 'center' });
     y += 3;
@@ -249,7 +250,11 @@ export async function downloadInvoicePDF(invoice, settings = {}, format = 'A4') 
   doc.text(addrWrapped, 14, 25.5);
 
   const nextY = 25.5 + addrWrapped.length * 4;
-  doc.text(`Phone: ${phone}${email ? '  |  Email: ' + email : ''}`, 14, nextY);
+  doc.text(
+    `Phone: ${phone}${landline ? '  |  Landline: ' + landline : ''}${email ? '  |  Email: ' + email : ''}`,
+    14,
+    nextY
+  );
   doc.text(`Proprietor: ${ownerName}`, 14, nextY + 4.5);
 
   // Right Box: Tax Invoice & License Details

@@ -144,7 +144,8 @@ export default function InvoiceModal({ invoice, settings = {}, onClose }) {
   const symbol = settings.currency_symbol || '₹';
   const bizName = settings.business_name || 'VESTAS PHARMACEUTICALS';
   const address = settings.address || 'dr.no:28-1-64, 1st floor, elururoad, VIJAYAWADA';
-  const phone = settings.phone || '0866-3569652';
+  const phone = settings.phone || '9603033345';
+  const landline = settings.landline || '';
   const gstin = settings.gstin || '37BHCPS0456G1ZB';
   const dl1 = settings.dl_no_1 || '20B-AP/20/04/2024/4838';
   const dl2 = settings.dl_no_2 || '21B-AP/20/04/2024/4838';
@@ -218,6 +219,7 @@ export default function InvoiceModal({ invoice, settings = {}, onClose }) {
             <VestasLogo logoUrl={settings.logo_url} size="sm" variant="full" />
             <div className="text-[8.5px] leading-tight text-slate-800">
               {address} | Ph: {phone}
+              {landline ? ` | Landline: ${landline}` : ''}
             </div>
             <div className="text-[8.5px] leading-tight text-slate-800">
               DL: {dl1}, {dl2}
@@ -492,6 +494,7 @@ export default function InvoiceModal({ invoice, settings = {}, onClose }) {
                 <div className="font-bold text-sm tracking-tight">{bizName}</div>
                 <div className="text-[11px] text-slate-600 mt-0.5">{address}</div>
                 <div className="text-[11px] mt-1">Ph: {phone}</div>
+                {landline && <div className="text-[11px]">Landline: {landline}</div>}
                 <div className="text-[11px]">GSTIN: {gstin}</div>
                 <div className="text-[10px] text-slate-600">
                   DL: {dl1}, {dl2}
@@ -586,6 +589,7 @@ export default function InvoiceModal({ invoice, settings = {}, onClose }) {
                   </div>
                   <div className="text-[11px] leading-tight text-slate-800">
                     {address} &nbsp; Phone No: {phone}
+                    {landline ? ` | Landline: ${landline}` : ''}
                   </div>
                   <div className="text-[11px] text-slate-800">Pan No: {panNo}</div>
                   <div className="text-[11px] leading-tight text-slate-800">
@@ -881,6 +885,7 @@ export default function InvoiceModal({ invoice, settings = {}, onClose }) {
                     </p>
                     <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-slate-700 mt-1 font-medium">
                       <span>Phone: {phone}</span>
+                      {landline && <span>Landline: {landline}</span>}
                       <span>GSTIN: {gstin}</span>
                     </div>
                   </div>

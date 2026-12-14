@@ -166,6 +166,7 @@ async function initializeSchema(db) {
         (SELECT COUNT(*) FROM account_recovery_tokens WHERE FALSE) AS tokens_ok,
         (SELECT is_active FROM customers LIMIT 1) AS cust_active_ok,
         (SELECT gemini_api_key IS NOT NULL FROM settings LIMIT 1) AS gemini_col_ok,
+        (SELECT landline IS NOT NULL FROM settings LIMIT 1) AS landline_col_ok,
         (SELECT token_version FROM users LIMIT 1) AS token_ver_ok
     `);
     const uRow = ultraFast.rows?.[0];
@@ -206,7 +207,12 @@ async function initializeSchema(db) {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_phone VARCHAR(50) DEFAULT '';
         ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INT DEFAULT 1;
         ALTER TABLE settings ADD COLUMN IF NOT EXISTS gemini_api_key TEXT DEFAULT '';
+        ALTER TABLE settings ADD COLUMN IF NOT EXISTS landline VARCHAR(50) DEFAULT '';
         ALTER TABLE customers ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE;
+
+        UPDATE settings
+        SET phone = '9603033345', landline = '0866-3569652'
+        WHERE id = 1 AND (landline IS NULL OR landline = '') AND phone LIKE '%0866-3569652%';
 
         CREATE TABLE IF NOT EXISTS account_recovery_tokens (
           id SERIAL PRIMARY KEY,
@@ -274,6 +280,7 @@ async function initializeSchema(db) {
       tagline VARCHAR(250) DEFAULT '',
       address TEXT DEFAULT '',
       phone VARCHAR(50) DEFAULT '',
+      landline VARCHAR(50) DEFAULT '',
       email VARCHAR(150) DEFAULT '',
       gstin VARCHAR(50) DEFAULT '',
       dl_no_1 VARCHAR(100) DEFAULT '',

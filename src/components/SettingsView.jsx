@@ -49,6 +49,7 @@ export default function SettingsView({ settings = {}, onSettingsSaved, onFullRef
     address:
       '27-18-92/A, 1st Floor, Ganesh Complex, Congress Office Road, Governorpet, Vijayawada, Andhra Pradesh - 520002',
     phone: '9603033345',
+    landline: '0866-3569652',
     email: 'ssatyendranth@gmail.com',
     gstin: '37BHCPS0456G1ZB',
     dl_no_1: 'AP/VJA/20B/104928',
@@ -554,13 +555,24 @@ export default function SettingsView({ settings = {}, onSettingsSaved, onFullRef
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Phone Number</label>
                   <input
                     type="text"
                     value={form.phone}
                     onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                    placeholder="e.g. 9603033345"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Landline Number</label>
+                  <input
+                    type="text"
+                    value={form.landline || ''}
+                    onChange={(e) => setForm({ ...form, landline: e.target.value })}
+                    placeholder="e.g. 0866-3569652"
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 outline-none"
                   />
                 </div>
