@@ -57,7 +57,7 @@ export async function apiRequest(endpoint, options = {}) {
     }
 
     // Mirror fresh server responses into IndexedDB asynchronously in the background (non-blocking)
-    mirrorServerResponseToIndexedDb(endpoint, method, data);
+    mirrorServerResponseToIndexedDb(endpoint, method, data, bodyObj);
 
     return data;
   } catch (err) {
@@ -70,10 +70,32 @@ export async function apiRequest(endpoint, options = {}) {
   }
 }
 
-async function mirrorServerResponseToIndexedDb(endpoint, method, data) {
+async function hashOfflineCredential(username, password) {
+  const input = `vestas-offline-v1:${String(username || '').trim().toLowerCase()}:${String(password || '')}`;
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+    return Array.from(new Uint8Array(buf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  return null;
+}
+
+async function mirrorServerResponseToIndexedDb(endpoint, method, data, bodyObj = null) {
   try {
     if (method === 'POST' && endpoint === '/api/auth/login' && data.user) {
       await idbSetKv('owner_profile', data.user);
+      if (bodyObj?.username && bodyObj?.password) {
+        const credHash = await hashOfflineCredential(bodyObj.username, bodyObj.password);
+        if (credHash) {
+          const existing = (await idbGetKv('offline_auth_profiles', {})) || {};
+          existing[String(bodyObj.username).trim().toLowerCase()] = {
+            hash: credHash,
+            user: data.user,
+          };
+          await idbSetKv('offline_auth_profiles', existing);
+        }
+      }
     } else if (method === 'GET' && endpoint === '/api/auth/me' && data.id) {
       await idbSetKv('owner_profile', data);
     } else if (endpoint === '/api/settings' && data) {
@@ -114,29 +136,23 @@ async function handleOfflineRequest(endpoint, method, body) {
   }
 
   if (endpoint === '/api/auth/login') {
-    const u = body?.username?.trim().toLowerCase();
-    const p = body?.password;
-    if (u === 'admin' && p === 'vestas123') {
-      const user = {
-        id: 1,
-        username: 'admin',
-        fullName: 'S. Satyendranath (Proprietor)',
-        role: 'owner',
-      };
-      await idbSetKv('owner_profile', user);
-      return { token: getAuthToken() || 'offline-owner-token', user };
+    const u = String(body?.username || '').trim().toLowerCase();
+    const p = String(body?.password || '');
+    const savedProfiles = (await idbGetKv('offline_auth_profiles', {})) || {};
+    const entry = savedProfiles[u];
+    if (entry && entry.hash) {
+      const checkHash = await hashOfflineCredential(u, p);
+      if (checkHash && checkHash === entry.hash) {
+        await idbSetKv('owner_profile', entry.user);
+        return {
+          token: getAuthToken() || `offline-${entry.user?.role || 'user'}-token`,
+          user: entry.user,
+        };
+      }
     }
-    if (u === 'staff' && p === 'staff123') {
-      const user = {
-        id: 2,
-        username: 'staff',
-        fullName: 'Counter Sales Staff / Chemist',
-        role: 'worker',
-      };
-      await idbSetKv('owner_profile', user);
-      return { token: getAuthToken() || 'offline-staff-token', user };
-    }
-    throw new Error('Invalid username or password.');
+    throw new Error(
+      'Invalid credentials or device not yet signed in online. Connect to the internet to sign in.'
+    );
   }
 
   // 2. Settings

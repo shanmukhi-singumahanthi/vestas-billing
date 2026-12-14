@@ -1186,7 +1186,7 @@ export default function SettingsView({ settings = {}, onSettingsSaved, onFullRef
               </div>
               {staffUsers.length === 0 ? (
                 <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-400">
-                  No separate staff accounts created yet. Default staff login: <strong>staff</strong> / <strong>staff123</strong>.
+                  No separate staff accounts created yet. Use the form below to create a counter staff login.
                 </div>
               ) : (
                 staffUsers.map((u) => (

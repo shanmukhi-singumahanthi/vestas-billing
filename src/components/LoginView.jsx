@@ -32,8 +32,8 @@ export default function LoginView({
   onTriggerNativeInstall,
 }) {
   const [roleTab, setRoleTab] = useState('owner'); // 'owner' | 'worker'
-  const [username, setUsername] = useState('admin');
-  const [password, setPassword] = useState('vestas123');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -120,13 +120,9 @@ export default function LoginView({
     setViewMode('login');
     setError('');
     setSuccessBanner('');
-    if (role === 'owner') {
-      setUsername('admin');
-      setPassword('vestas123');
-    } else {
-      setUsername('staff');
-      setPassword('staff123');
-    }
+    setUsername('');
+    setPassword('');
+    setShowPassword(false);
   };
 
   const handleOpenForgotPassword = () => {
