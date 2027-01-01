@@ -168,7 +168,9 @@ async function initializeSchema(db) {
         (SELECT gemini_api_key IS NOT NULL FROM settings LIMIT 1) AS gemini_col_ok,
         (SELECT landline IS NOT NULL FROM settings LIMIT 1) AS landline_col_ok,
         (SELECT vcs_next_number IS NOT NULL FROM settings LIMIT 1) AS series_cols_ok,
-        (SELECT token_version FROM users LIMIT 1) AS token_ver_ok
+        (SELECT token_version FROM users LIMIT 1) AS token_ver_ok,
+        (SELECT COUNT(*) FROM purchases WHERE FALSE) AS purchases_ok,
+        (SELECT COUNT(*) FROM purchase_items WHERE FALSE) AS purchase_items_ok
     `);
     const uRow = ultraFast.rows?.[0];
     if (
