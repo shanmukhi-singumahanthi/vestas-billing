@@ -769,7 +769,11 @@ export default function App() {
             </div>
           )}
 
-          <main className="p-2.5 sm:p-5 lg:p-6 max-w-[1600px] w-full mx-auto flex-1">
+          <main
+            className={`p-2.5 sm:p-4 lg:p-5 w-full mx-auto flex-1 ${
+              activeTab === 'billing' ? 'max-w-full' : 'max-w-[1600px]'
+            }`}
+          >
           <Suspense
             fallback={
               <div className="py-16 text-center text-xs font-semibold text-slate-500">

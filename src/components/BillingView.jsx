@@ -17,6 +17,10 @@ import {
   Sparkles,
   Lightbulb,
   Zap,
+  Maximize2,
+  Minimize2,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
 import { formatCurrency } from '../utils/exportAndPdf';
@@ -56,6 +60,17 @@ export default function BillingView({
   const [cart, setCart] = useState([]);
 
   const [showBillScanner, setShowBillScanner] = useState(false);
+  const [isFullScreen, setIsFullScreen] = useState(false);
+  const [showMedicineCatalog, setShowMedicineCatalog] = useState(false);
+
+  useEffect(() => {
+    if (!isFullScreen) return;
+    const onKey = (e) => {
+      if (e.key === 'Escape') setIsFullScreen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isFullScreen]);
 
   // Manual Medicine / New Batch Entry Form inside Billing
   const [showManualEntry, setShowManualEntry] = useState(false);
@@ -499,10 +514,14 @@ export default function BillingView({
         return updated;
       }
 
+      const ptsVal = Number(product.purchase_price || 0);
+      const ptrVal = Number(product.selling_price || 0);
       const unitPriceVal =
         preferredRate && Number(preferredRate) > 0
           ? Number(preferredRate)
-          : Number(product.selling_price);
+          : ptrVal > 0
+          ? ptrVal
+          : ptsVal;
 
       return [
         ...prev,
@@ -519,8 +538,9 @@ export default function BillingView({
           available_stock: availStock,
           quantity: 1,
           free_quantity: 0,
-          purchase_price: Number(product.purchase_price || 0),
-          mrp: Number(product.mrp || product.selling_price),
+          purchase_price: ptsVal,
+          ptr: ptrVal,
+          mrp: Number(product.mrp || ptrVal || ptsVal),
           unit_price: unitPriceVal,
           item_discount_percent: 0,
           gst_percentage: Number(product.gst_percentage ?? settings?.default_gst_rate ?? 12),
@@ -586,6 +606,7 @@ export default function BillingView({
         available_stock: createdBatch ? Number(createdBatch.stock) : 9999,
         quantity: qty,
         purchase_price: purchPrice,
+        ptr: sellPrice,
         mrp: mrpVal,
         unit_price: sellPrice,
         item_discount_percent: parseFloat(manualItem.item_discount_percent || 0),
@@ -630,7 +651,7 @@ export default function BillingView({
           const val = parseInt(value, 10);
           return { ...item, free_quantity: isNaN(val) || val < 0 ? 0 : val };
         }
-        if (field === 'unit_price' || field === 'mrp' || field === 'purchase_price') {
+        if (field === 'unit_price' || field === 'mrp' || field === 'purchase_price' || field === 'ptr') {
           const val = parseFloat(value);
           return { ...item, [field]: isNaN(val) || val < 0 ? 0 : val };
         }
@@ -844,21 +865,79 @@ export default function BillingView({
     }
   };
 
+  const showSearchResultsGrid = Boolean(searchQuery.trim() || showMedicineCatalog);
+
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 sm:gap-6 items-start">
-      {/* LEFT PANEL: Multi-Batch Medicine Search & Manual Entry (5 cols on XL) */}
-      <div className="xl:col-span-5 bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden flex flex-col max-h-[420px] sm:max-h-[560px] xl:max-h-[860px]">
-        <div className="p-3 sm:p-4 border-b border-slate-200 bg-slate-50/70">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5 sm:mb-3">
-            <h3 className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-1.5">
+    <div
+      className={
+        isFullScreen
+          ? 'fixed inset-0 z-40 bg-slate-100 overflow-y-auto p-3 sm:p-5 space-y-4'
+          : 'space-y-4 w-full'
+      }
+    >
+      {/* FULL-WIDTH TOP MEDICINE SEARCH & MULTI-BATCH SELECTOR */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+        <div className="p-3 sm:p-4 bg-slate-50/70 space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center gap-2.5">
+            <div className="flex items-center gap-2 shrink-0">
               <Layers className="w-4 h-4 text-sky-600 shrink-0" />
-              <span>Select Medicine ({filteredProducts.length})</span>
-            </h3>
-            <div className="flex items-center gap-1.5">
+              <span className="text-xs sm:text-sm font-bold text-slate-900">
+                Add Medicine ({filteredProducts.length})
+              </span>
+            </div>
+
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && searchQuery.trim()) {
+                    e.preventDefault();
+                    const topMatch = filteredProducts.find((p) => Number(p.stock) > 0);
+                    if (topMatch) {
+                      addProductBatchToBill(topMatch);
+                      setSearchQuery('');
+                    }
+                  }
+                }}
+                placeholder="Type medicine name, batch, or SKU — see PTS / PTR / MRP & press Enter to add..."
+                className="w-full pl-10 pr-8 py-2 text-xs sm:text-sm bg-white rounded-xl border border-slate-300 focus:border-sky-600 focus:ring-2 focus:ring-sky-100 outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  title="Clear search"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowMedicineCatalog((prev) => !prev)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                  showMedicineCatalog
+                    ? 'bg-sky-600 text-white border-sky-600'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                }`}
+              >
+                {showMedicineCatalog ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+                <span>{showMedicineCatalog ? 'Hide Catalog' : 'Browse All'}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setShowBillScanner(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-700 hover:to-sky-700 text-white text-[11px] sm:text-xs font-bold transition cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-700 hover:to-sky-700 text-white text-xs font-bold transition cursor-pointer"
                 title="Scan Bill Image & Inward Batches"
               >
                 <Sparkles className="w-3.5 h-3.5 text-amber-300" />
@@ -867,31 +946,73 @@ export default function BillingView({
               <button
                 type="button"
                 onClick={() => setShowManualEntry(!showManualEntry)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] sm:text-xs font-bold transition cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>{showManualEntry ? 'Close' : 'Manual'}</span>
+                <span>{showManualEntry ? 'Close Manual' : 'Manual'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsFullScreen((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                  isFullScreen
+                    ? 'bg-slate-900 text-white border-slate-900 hover:bg-slate-800'
+                    : 'bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100'
+                }`}
+                title={isFullScreen ? 'Exit Full Screen (Esc)' : 'Expand Billing to Full Screen'}
+              >
+                {isFullScreen ? (
+                  <>
+                    <Minimize2 className="w-3.5 h-3.5" />
+                    <span>Exit Full Screen</span>
+                  </>
+                ) : (
+                  <>
+                    <Maximize2 className="w-3.5 h-3.5" />
+                    <span>Full Screen</span>
+                  </>
+                )}
               </button>
             </div>
           </div>
+
+          {/* Category Filter Strip (visible when browsing or searching) */}
+          {showSearchResultsGrid && (
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {categories.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setSelectedCategory(cat)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium shrink-0 transition cursor-pointer ${
+                    selectedCategory === cat
+                      ? 'bg-sky-600 text-white'
+                      : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Manual Medicine / New Batch Entry Form */}
           {showManualEntry && (
             <form
               onSubmit={handleAddManualItem}
-              className="mb-3 p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5 text-xs"
+              className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5 text-xs"
             >
               <div className="font-bold text-emerald-900">
                 Manually Type Medicine & Batch Details
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
                 <input
                   type="text"
                   required
                   value={manualItem.name}
                   onChange={(e) => setManualItem({ ...manualItem, name: e.target.value })}
                   placeholder="Medicine Name *"
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none font-semibold"
+                  className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none font-semibold"
                 />
                 <input
                   type="text"
@@ -901,22 +1022,19 @@ export default function BillingView({
                   placeholder="Batch Number *"
                   className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none font-mono"
                 />
+                <input
+                  type="text"
+                  required
+                  value={manualItem.expiry_date}
+                  onChange={(e) => setManualItem({ ...manualItem, expiry_date: e.target.value })}
+                  placeholder="Expiry YYYY-MM-DD *"
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none"
+                />
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
                 <div>
-                  <label className="block text-[10px] text-slate-500">Expiry Date *</label>
-                  <input
-                    type="text"
-                    required
-                    value={manualItem.expiry_date}
-                    onChange={(e) => setManualItem({ ...manualItem, expiry_date: e.target.value })}
-                    placeholder="YYYY-MM-DD"
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-slate-500">Purchase ({symbol})</label>
+                  <label className="block text-[10px] font-semibold text-slate-600">PTS / Purchase ({symbol})</label>
                   <input
                     type="number"
                     step="0.01"
@@ -924,13 +1042,13 @@ export default function BillingView({
                     onChange={(e) =>
                       setManualItem({ ...manualItem, purchase_price: e.target.value })
                     }
-                    placeholder="0.00"
+                    placeholder="PTS"
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none"
                   />
                 </div>
                 <div>
                   <label className="block text-[10px] font-bold text-emerald-800">
-                    Selling ({symbol}) *
+                    PTR / Selling ({symbol}) *
                   </label>
                   <input
                     type="number"
@@ -940,15 +1058,12 @@ export default function BillingView({
                     onChange={(e) =>
                       setManualItem({ ...manualItem, selling_price: e.target.value })
                     }
-                    placeholder="0.00"
+                    placeholder="PTR"
                     className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-400 bg-white font-bold outline-none"
                   />
                 </div>
-              </div>
-
-              <div className="grid grid-cols-4 gap-2">
                 <div>
-                  <label className="block text-[10px] text-slate-500">MRP ({symbol})</label>
+                  <label className="block text-[10px] font-semibold text-slate-600">MRP ({symbol})</label>
                   <input
                     type="number"
                     step="0.01"
@@ -1006,153 +1121,124 @@ export default function BillingView({
                 </label>
                 <button
                   type="submit"
-                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
                 >
                   + Add to Bill
                 </button>
               </div>
             </form>
           )}
-
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && searchQuery.trim()) {
-                  e.preventDefault();
-                  const topMatch = filteredProducts.find((p) => Number(p.stock) > 0);
-                  if (topMatch) {
-                    addProductBatchToBill(topMatch);
-                    setSearchQuery('');
-                  }
-                }
-              }}
-              placeholder="Search medicine, batch, SKU (Press Enter to quick-add)..."
-              className="w-full pl-10 pr-4 py-2.5 text-xs sm:text-sm bg-white rounded-xl border border-slate-300 focus:border-sky-600 focus:ring-2 focus:ring-sky-100 outline-none"
-            />
-          </div>
-
-          <div className="flex items-center gap-1.5 overflow-x-auto pt-3 pb-1">
-            {categories.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setSelectedCategory(cat)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-medium shrink-0 transition cursor-pointer ${
-                  selectedCategory === cat
-                    ? 'bg-sky-600 text-white'
-                    : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
-          </div>
         </div>
 
-        <div className="divide-y divide-slate-100 overflow-y-auto flex-1 p-2">
-          {filteredProducts.length === 0 ? (
-            <div className="py-12 text-center text-xs text-slate-400">
-              No medicine batches match "{searchQuery}". Click "Manual Medicine / Batch" above to enter it directly.
-            </div>
-          ) : (
-            filteredProducts.map((product) => {
-              const outOfStock = Number(product.stock) <= 0;
-              const lowStock =
-                Number(product.stock) > 0 &&
-                Number(product.stock) <= Number(product.min_stock_level);
-              const inCartQty = cartQtyByProductId.get(product.id);
-              const isBestBatch = bestBatchIds.has(product.id);
-              const isExpSoon = expiringSoonIds.has(product.id);
+        {/* Full-Width Multi-Column Search Results / Catalog Grid (Shows PTS, PTR, MRP clearly!) */}
+        {showSearchResultsGrid && (
+          <div className="border-t border-slate-200 max-h-[300px] overflow-y-auto p-2.5 bg-white">
+            {filteredProducts.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-400">
+                No medicine batches match &quot;{searchQuery}&quot;. Click &quot;+ Manual&quot; above to enter it directly.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+                {filteredProducts.map((product) => {
+                  const outOfStock = Number(product.stock) <= 0;
+                  const lowStock =
+                    Number(product.stock) > 0 &&
+                    Number(product.stock) <= Number(product.min_stock_level);
+                  const inCartQty = cartQtyByProductId.get(product.id);
+                  const isBestBatch = bestBatchIds.has(product.id);
+                  const isExpSoon = expiringSoonIds.has(product.id);
 
-              return (
-                <div
-                  key={product.id}
-                  onClick={() => addProductBatchToBill(product)}
-                  className={`p-3 rounded-xl flex items-center justify-between gap-3 transition ${
-                    outOfStock
-                      ? 'opacity-65 bg-slate-50 hover:bg-amber-50/40 cursor-pointer'
-                      : 'hover:bg-sky-50/70 cursor-pointer'
-                  }`}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-bold text-xs sm:text-sm text-slate-900 truncate">
-                        {product.name}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 font-mono text-[11px] font-bold">
-                        Batch: {product.batch_number}
-                      </span>
-                      {isBestBatch && (
-                        <span
-                          className="px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-bold"
-                          title="Earliest non-expired batch (FEFO recommended)"
-                        >
-                          Best Batch
-                        </span>
-                      )}
-                      {isExpSoon && (
-                        <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">
-                          Exp Soon
-                        </span>
-                      )}
-                      {inCartQty && (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800">
-                          In Bill: {inCartQty}
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-x-2.5">
-                      <span>Exp: {product.expiry_date}</span>
-                      <span>MRP: {formatCurrency(product.mrp, symbol)}</span>
-                      <span>Code: {product.sku}</span>
-                    </div>
-                  </div>
-
-                  <div className="text-right shrink-0 flex items-center gap-3">
-                    <div>
-                      <div className="text-sm font-bold text-slate-900">
-                        {formatCurrency(product.selling_price, symbol)}
-                      </div>
-                      <div
-                        className={`text-[11px] font-semibold ${
-                          outOfStock
-                            ? 'text-red-600'
-                            : lowStock
-                            ? 'text-amber-600'
-                            : 'text-emerald-600'
-                        }`}
-                      >
-                        {outOfStock ? 'Out of Stock' : `Stock: ${product.stock}`}
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={outOfStock}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        addProductBatchToBill(product);
-                      }}
-                      className="w-8 h-8 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:bg-slate-300 text-white flex items-center justify-center shadow-2xs transition cursor-pointer"
+                  return (
+                    <div
+                      key={product.id}
+                      onClick={() => addProductBatchToBill(product)}
+                      className={`p-2.5 rounded-xl border flex items-center justify-between gap-2.5 transition ${
+                        outOfStock
+                          ? 'opacity-65 bg-slate-50 border-slate-200 hover:bg-amber-50/40 cursor-pointer'
+                          : 'bg-white border-slate-200 hover:border-sky-400 hover:bg-sky-50/50 cursor-pointer'
+                      }`}
                     >
-                      <Plus className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold text-xs sm:text-sm text-slate-900 truncate">
+                            {product.name}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 font-mono text-[10px] font-bold">
+                            {product.batch_number}
+                          </span>
+                          {isBestBatch && (
+                            <span
+                              className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold"
+                              title="Earliest non-expired batch (FEFO recommended)"
+                            >
+                              Best Batch
+                            </span>
+                          )}
+                          {isExpSoon && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                              Exp Soon
+                            </span>
+                          )}
+                          {inCartQty && (
+                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800">
+                              In Bill: {inCartQty}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          {!isWorker && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold">
+                              PTS: {formatCurrency(product.purchase_price, symbol)}
+                            </span>
+                          )}
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
+                            PTR: {formatCurrency(product.selling_price, symbol)}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-semibold">
+                            MRP: {formatCurrency(product.mrp, symbol)}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-500 flex flex-wrap gap-x-2.5">
+                          <span>Exp: {product.expiry_date}</span>
+                          <span
+                            className={`font-bold ${
+                              outOfStock
+                                ? 'text-red-600'
+                                : lowStock
+                                ? 'text-amber-600'
+                                : 'text-emerald-600'
+                            }`}
+                          >
+                            {outOfStock ? 'Out of Stock' : `Stock: ${product.stock}`}
+                          </span>
+                          <span>Code: {product.sku}</span>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={outOfStock}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          addProductBatchToBill(product);
+                        }}
+                        className="w-8 h-8 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:bg-slate-300 text-white flex items-center justify-center shadow-2xs transition shrink-0 cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* RIGHT PANEL: Active POS Bill & Checkout (7 cols on XL) */}
-      <div className="xl:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden flex flex-col">
+      {/* FULL-WIDTH ACTIVE POS BILL & CHECKOUT */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden flex flex-col">
         {/* Bill Header */}
-        <div className="px-3.5 sm:px-5 py-3 sm:py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="px-3.5 sm:px-5 py-3 sm:py-3.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-sky-600 text-white flex items-center justify-center shrink-0">
               <ShoppingBag className="w-4 h-4 sm:w-5 sm:h-5" />
@@ -1169,6 +1255,23 @@ export default function BillingView({
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsFullScreen((prev) => !prev)}
+              className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white transition cursor-pointer"
+            >
+              {isFullScreen ? (
+                <>
+                  <Minimize2 className="w-3.5 h-3.5" />
+                  <span>Exit Full Screen</span>
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  <span>Full Screen</span>
+                </>
+              )}
+            </button>
             <button
               type="button"
               onClick={handlePreviewDraftBill}
@@ -1540,7 +1643,12 @@ export default function BillingView({
                     <Plus className="w-3 h-3 text-sky-600 group-hover:text-white shrink-0" />
                     <span className="font-bold">{product.name}</span>
                     <span className="text-[10px] text-slate-500 group-hover:text-sky-100">
-                      {formatCurrency(lastRate || product.selling_price, symbol)} • Qty {product.stock}
+                      {Number(lastRate || product.selling_price || 0) > 0
+                        ? `PTR ${formatCurrency(lastRate || product.selling_price, symbol)}`
+                        : Number(product.purchase_price || 0) > 0
+                        ? `PTS ${formatCurrency(product.purchase_price, symbol)}`
+                        : `MRP ${formatCurrency(product.mrp, symbol)}`}{' '}
+                      • Qty {product.stock}
                     </span>
                   </button>
                 ))}
@@ -1548,35 +1656,45 @@ export default function BillingView({
             </div>
           )}
 
-          {/* Editable Line Items Table */}
+          {/* Editable Line Items Table (Full-Width with PTS, PTR, MRP & Bill Rate all visible) */}
           <div className="border border-slate-200 rounded-xl overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-100 text-slate-700 uppercase border-b border-slate-200">
                   <tr>
-                    <th className="py-2.5 px-2.5 font-semibold min-w-[160px]">
+                    <th className="py-2.5 px-2.5 font-semibold min-w-[175px]">
                       Medicine Name
                     </th>
                     <th className="py-2.5 px-2 font-semibold w-28">Batch & Exp</th>
                     <th className="py-2.5 px-1 font-semibold text-center w-14">Qty</th>
                     <th className="py-2.5 px-1 font-semibold text-center w-14 text-emerald-700 bg-emerald-50">Free</th>
-                    <th className="py-2.5 px-1.5 font-semibold text-right w-20">MRP</th>
-                    <th className="py-2.5 px-1.5 font-semibold text-right w-22">
-                      Rate ({symbol})
+                    {!isWorker && (
+                      <th className="py-2.5 px-1.5 font-semibold text-right w-20 text-indigo-800 bg-indigo-50/70">
+                        PTS ({symbol})
+                      </th>
+                    )}
+                    <th className="py-2.5 px-1.5 font-semibold text-right w-20 text-sky-800 bg-sky-50/70">
+                      PTR ({symbol})
+                    </th>
+                    <th className="py-2.5 px-1.5 font-semibold text-right w-20">
+                      MRP ({symbol})
+                    </th>
+                    <th className="py-2.5 px-1.5 font-semibold text-right w-24 text-emerald-800 bg-emerald-50/70">
+                      Bill Rate ({symbol})
                     </th>
                     <th className="py-2.5 px-1.5 font-semibold text-right w-16">Disc%</th>
                     {enableGst && (
                       <th className="py-2.5 px-1.5 font-semibold text-right w-16">GST%</th>
                     )}
-                    <th className="py-2.5 px-2.5 font-semibold text-right">Total</th>
+                    <th className="py-2.5 px-2.5 font-semibold text-right min-w-[92px]">Total</th>
                     <th className="py-2.5 px-1.5 text-center w-8"></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {calculations.computedItems.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="py-12 text-center text-slate-400">
-                        Click a medicine batch on the left or click "Manual Medicine / Batch" to type directly.
+                      <td colSpan={12} className="py-12 text-center text-slate-400">
+                        Type a medicine name in the search bar above, click &quot;Browse All&quot;, or tap a Quick-Add suggestion to start billing.
                       </td>
                     </tr>
                   ) : (
@@ -1624,7 +1742,7 @@ export default function BillingView({
                             onChange={(e) =>
                               updateCartItem(item.row_uid, 'quantity', e.target.value)
                             }
-                            className="w-12 px-1 py-1 text-center font-bold rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
+                            className="w-14 px-1 py-1 text-center font-bold rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
                           />
                         </td>
                         <td className="py-2 px-1 text-center">
@@ -1638,6 +1756,32 @@ export default function BillingView({
                             className="w-12 px-1 py-1 text-center font-bold rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-800 focus:border-emerald-600 outline-none"
                           />
                         </td>
+                        {!isWorker && (
+                          <td className="py-2 px-1.5 text-right bg-indigo-50/30">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={item.purchase_price}
+                              onChange={(e) =>
+                                updateCartItem(item.row_uid, 'purchase_price', e.target.value)
+                              }
+                              title="PTS (Price to Stockist / Purchase Rate)"
+                              className="w-18 px-1.5 py-1 text-right font-semibold text-indigo-800 rounded-lg border border-indigo-200 bg-white focus:border-indigo-500 outline-none"
+                            />
+                          </td>
+                        )}
+                        <td className="py-2 px-1.5 text-right bg-sky-50/30">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={item.ptr ?? item.unit_price}
+                            onChange={(e) => updateCartItem(item.row_uid, 'ptr', e.target.value)}
+                            title="PTR (Price to Retailer)"
+                            className="w-18 px-1.5 py-1 text-right font-semibold text-sky-800 rounded-lg border border-sky-200 bg-white focus:border-sky-600 outline-none"
+                          />
+                        </td>
                         <td className="py-2 px-1.5 text-right">
                           <input
                             type="number"
@@ -1645,10 +1789,11 @@ export default function BillingView({
                             min="0"
                             value={item.mrp}
                             onChange={(e) => updateCartItem(item.row_uid, 'mrp', e.target.value)}
-                            className="w-16 px-1.5 py-1 text-right text-slate-600 rounded-lg border border-slate-200 focus:border-sky-600 outline-none"
+                            title="MRP (Maximum Retail Price)"
+                            className="w-18 px-1.5 py-1 text-right font-semibold text-slate-700 rounded-lg border border-slate-200 bg-white focus:border-sky-600 outline-none"
                           />
                         </td>
-                        <td className="py-2 px-1.5 text-right">
+                        <td className="py-2 px-1.5 text-right bg-emerald-50/30">
                           <input
                             type="number"
                             step="0.01"
@@ -1657,8 +1802,35 @@ export default function BillingView({
                             onChange={(e) =>
                               updateCartItem(item.row_uid, 'unit_price', e.target.value)
                             }
-                            className="w-18 px-1.5 py-1 text-right font-bold text-emerald-800 rounded-lg border border-emerald-300 focus:border-emerald-600 outline-none"
+                            title="Active Bill Rate used to calculate invoice total"
+                            className="w-20 px-1.5 py-1 text-right font-bold text-emerald-900 rounded-lg border border-emerald-400 bg-white focus:border-emerald-600 outline-none"
                           />
+                          <div className="flex justify-end gap-1 mt-1">
+                            {!isWorker && Number(item.purchase_price || 0) > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateCartItem(item.row_uid, 'unit_price', item.purchase_price)
+                                }
+                                className="px-1 py-0.2 rounded text-[9px] font-bold bg-indigo-100 hover:bg-indigo-200 text-indigo-800 cursor-pointer"
+                                title="Bill at PTS rate"
+                              >
+                                PTS
+                              </button>
+                            )}
+                            {Number(item.ptr || 0) > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateCartItem(item.row_uid, 'unit_price', item.ptr)
+                                }
+                                className="px-1 py-0.2 rounded text-[9px] font-bold bg-sky-100 hover:bg-sky-200 text-sky-800 cursor-pointer"
+                                title="Bill at PTR rate"
+                              >
+                                PTR
+                              </button>
+                            )}
+                          </div>
                         </td>
                         <td className="py-2 px-1.5 text-right">
                           <input

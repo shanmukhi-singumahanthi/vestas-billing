@@ -736,7 +736,7 @@ export default function InvoiceModal({ invoice, settings = {}, onClose }) {
                             {Number(item.mrp || 0).toFixed(2)}
                           </td>
                           <td className="py-1.5 px-0.5 border-r border-slate-300 text-right font-medium text-slate-800">
-                            {Number(item.unit_price || item.ptr || 0).toFixed(2)}
+                            {Number(item.ptr || item.unit_price || 0).toFixed(2)}
                           </td>
                           <td className="py-1.5 px-0.5 border-r border-slate-300 text-center text-slate-700">
                             {halfGstPct}
