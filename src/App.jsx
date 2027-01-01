@@ -824,6 +824,7 @@ export default function App() {
                 products={products}
                 settings={settings}
                 onRefresh={fetchAllCoreData}
+                onGoToBilling={() => setActiveTab('billing')}
                 user={user}
               />
             )}

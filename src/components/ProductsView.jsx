@@ -14,6 +14,8 @@ import {
   IndianRupee,
   RotateCcw,
   Sparkles,
+  ShoppingCart,
+  ArrowRight,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
 import { idbReplaceAll } from '../utils/offlineDb';
@@ -26,6 +28,18 @@ import {
 } from '../utils/exportAndPdf';
 
 const BillScannerModal = lazy(() => import('./BillScannerModal'));
+const BILLING_DRAFT_KEY = 'vestas_active_billing_draft_v1';
+
+function readBillingDraftCart() {
+  try {
+    const raw = localStorage.getItem(BILLING_DRAFT_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed?.cart) ? parsed.cart : [];
+  } catch {
+    return [];
+  }
+}
 
 const EMPTY_PRODUCT = {
   name: '',
@@ -46,7 +60,13 @@ const EMPTY_PRODUCT = {
   min_stock_level: 25,
 };
 
-export default function ProductsView({ products = [], settings = {}, onRefresh, user }) {
+export default function ProductsView({
+  products = [],
+  settings = {},
+  onRefresh,
+  onGoToBilling,
+  user,
+}) {
   const isWorker = user?.role === 'worker';
   const symbol = settings?.currency_symbol || '₹';
   const configuredCategories = Array.isArray(settings?.categories)
@@ -76,6 +96,107 @@ export default function ProductsView({ products = [], settings = {}, onRefresh, 
   // Delete Confirmation Modal
   const [deletingProduct, setDeletingProduct] = useState(null);
   const [showBillScanner, setShowBillScanner] = useState(false);
+
+  // Synced Billing Cart State (reads/writes the same draft used by New Bill POS)
+  const [billCart, setBillCart] = useState(() => readBillingDraftCart());
+
+  const cartQtyByProductId = useMemo(() => {
+    const map = new Map();
+    for (const item of billCart) {
+      map.set(Number(item.product_id), parseInt(item.quantity, 10) || 1);
+    }
+    return map;
+  }, [billCart]);
+
+  const handleAddToCart = (product) => {
+    const availStock = Number(product.stock || 0);
+    if (availStock <= 0) {
+      setFeedback({
+        type: 'error',
+        text: `"${product.name}" (Batch: ${product.batch_number}) is out of stock.`,
+      });
+      return;
+    }
+
+    let draft = {};
+    try {
+      const raw = localStorage.getItem(BILLING_DRAFT_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') draft = parsed;
+      }
+    } catch {
+      draft = {};
+    }
+
+    const prevCart = Array.isArray(draft.cart) ? [...draft.cart] : [];
+    const existingIdx = prevCart.findIndex((it) => Number(it.product_id) === Number(product.id));
+
+    let nextQty = 1;
+    if (existingIdx > -1) {
+      const curr = parseInt(prevCart[existingIdx].quantity, 10) || 0;
+      if (curr + 1 > availStock) {
+        setFeedback({
+          type: 'error',
+          text: `Cannot add more of "${product.name}" (Batch: ${product.batch_number}). Max available stock is ${availStock}.`,
+        });
+        return;
+      }
+      nextQty = curr + 1;
+      prevCart[existingIdx] = {
+        ...prevCart[existingIdx],
+        available_stock: availStock,
+        quantity: String(nextQty),
+      };
+    } else {
+      const ptsVal = Number(product.purchase_price || 0);
+      const ptrVal = Number(product.selling_price || 0);
+      const mrpVal = Number(product.mrp || ptrVal || ptsVal || 0);
+      const unitPriceVal = ptrVal > 0 ? ptrVal : ptsVal;
+
+      prevCart.push({
+        row_uid: `row-${product.id}-${Date.now()}`,
+        product_id: product.id,
+        client_uid: product.client_uid || null,
+        product_name: product.name,
+        sku: product.sku,
+        hsn_code: product.hsn_code || '3004',
+        batch_number: product.batch_number,
+        expiry_date: product.expiry_date,
+        pack_size: product.pack_size || '',
+        available_stock: availStock,
+        quantity: '1',
+        free_quantity: '0',
+        purchase_price: String(ptsVal),
+        ptr: String(ptrVal),
+        mrp: String(mrpVal),
+        unit_price: String(unitPriceVal),
+        item_discount_percent: '0',
+        gst_percentage: '5',
+        ref_pts: ptsVal,
+        ref_ptr: ptrVal,
+        ref_mrp: mrpVal,
+      });
+    }
+
+    try {
+      localStorage.setItem(
+        BILLING_DRAFT_KEY,
+        JSON.stringify({
+          ...draft,
+          cart: prevCart,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+
+    setBillCart(prevCart);
+    setFeedback({
+      type: 'success',
+      text: `Added "${product.name}" (Batch: ${product.batch_number}) to Bill Cart (Qty in bill: ${nextQty}).`,
+    });
+  };
 
   const fileInputRef = useRef(null);
   const deferredSearch = useDeferredValue(search);
@@ -371,6 +492,27 @@ export default function ProductsView({ products = [], settings = {}, onRefresh, 
         </div>
       </div>
 
+      {billCart.length > 0 && (
+        <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 font-bold text-sky-900">
+            <ShoppingCart className="w-4 h-4 text-sky-600 shrink-0" />
+            <span>
+              {billCart.length} medicine{billCart.length === 1 ? '' : 's'} currently in your Bill Cart
+            </span>
+          </div>
+          {onGoToBilling && (
+            <button
+              type="button"
+              onClick={onGoToBilling}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold shadow-2xs transition cursor-pointer"
+            >
+              <span>Go to Bill (POS)</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
       {feedback && (
         <div
           className={`p-3.5 rounded-xl border flex items-center justify-between text-xs font-medium ${
@@ -459,6 +601,7 @@ export default function ProductsView({ products = [], settings = {}, onRefresh, 
                   const isOut = Number(p.stock) <= 0;
                   const isLow =
                     Number(p.stock) > 0 && Number(p.stock) <= Number(p.min_stock_level);
+                  const inCartQty = cartQtyByProductId.get(Number(p.id)) || 0;
 
                   return (
                     <tr key={p.id} className="hover:bg-slate-50/90 transition">
@@ -513,6 +656,26 @@ export default function ProductsView({ products = [], settings = {}, onRefresh, 
                       </td>
                       <td className="py-3 px-4 text-right">
                         <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={isOut}
+                            onClick={() => handleAddToCart(p)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-bold transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                              inCartQty > 0
+                                ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs'
+                                : 'bg-sky-600 hover:bg-sky-700 text-white shadow-2xs'
+                            }`}
+                            title={
+                              isOut
+                                ? 'Out of stock'
+                                : inCartQty > 0
+                                ? `In Bill Cart (${inCartQty}) — Click to add +1 more`
+                                : 'Add this medicine batch to Bill Cart'
+                            }
+                          >
+                            <ShoppingCart className="w-3.5 h-3.5" />
+                            <span>{inCartQty > 0 ? `In Cart (${inCartQty})` : 'Add to Cart'}</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => openAddBatchForMedicine(p)}
