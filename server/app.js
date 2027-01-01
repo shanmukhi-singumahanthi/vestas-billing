@@ -1584,157 +1584,222 @@ app.put('/api/settings', authenticateToken, requireOwner, async (req, res) => {
 });
 
 // ==========================================
-// 3. DASHBOARD OVERVIEW ROUTE
+// 3. DASHBOARD & FAST COMBINED BOOTSTRAP ROUTES
 // ==========================================
+async function buildDashboardMetrics(db, products, invoices, customers) {
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
+
+  const todayInvoices = invoices.filter((inv) => new Date(inv.created_at) >= new Date(todayStart));
+  const salesToday = todayInvoices.reduce((sum, inv) => sum + Number(inv.grand_total), 0);
+  const profitToday = todayInvoices.reduce((sum, inv) => sum + Number(inv.estimated_profit), 0);
+  const billsToday = todayInvoices.length;
+
+  const totalBills = invoices.length;
+  const totalRevenue = invoices.reduce((sum, inv) => sum + Number(inv.grand_total), 0);
+  const totalProfit = invoices.reduce((sum, inv) => sum + Number(inv.estimated_profit), 0);
+
+  const lowStockProducts = products.filter(
+    (p) => Number(p.stock) > 0 && Number(p.stock) <= Number(p.min_stock_level)
+  );
+  const outOfStockProducts = products.filter((p) => Number(p.stock) <= 0);
+
+  const ninetyDaysFromNow = new Date(now.getTime() + 90 * 24 * 60 * 60 * 1000);
+  const expiredProducts = [];
+  const expiringSoonProducts = [];
+
+  for (const p of products) {
+    if (p.expiry_date) {
+      const expDate = new Date(p.expiry_date.length === 7 ? `${p.expiry_date}-28` : p.expiry_date);
+      if (!isNaN(expDate.getTime())) {
+        if (expDate < now) {
+          expiredProducts.push(p);
+        } else if (expDate <= ninetyDaysFromNow) {
+          expiringSoonProducts.push(p);
+        }
+      }
+    }
+  }
+
+  const totalStockValue = products.reduce(
+    (sum, p) => sum + Math.max(0, Number(p.stock)) * Number(p.purchase_price),
+    0
+  );
+  const totalRetailValue = products.reduce(
+    (sum, p) => sum + Math.max(0, Number(p.stock)) * Number(p.selling_price),
+    0
+  );
+  const totalReceivables = customers.reduce((sum, c) => sum + Math.max(0, Number(c.balance)), 0);
+
+  const dailyOverview = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+    const nextD = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i + 1);
+    const dayInvoices = invoices.filter((inv) => {
+      const t = new Date(inv.created_at);
+      return t >= d && t < nextD;
+    });
+    dailyOverview.push({
+      label: d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }),
+      date: d.toISOString().split('T')[0],
+      sales: dayInvoices.reduce((s, inv) => s + Number(inv.grand_total), 0),
+      profit: dayInvoices.reduce((s, inv) => s + Number(inv.estimated_profit), 0),
+      bills: dayInvoices.length,
+    });
+  }
+
+  const weeklyOverview = [];
+  for (let i = 3; i >= 0; i--) {
+    const endD = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i * 7 + 1);
+    const startD = new Date(endD.getTime() - 7 * 24 * 60 * 60 * 1000);
+    const wkInvoices = invoices.filter((inv) => {
+      const t = new Date(inv.created_at);
+      return t >= startD && t < endD;
+    });
+    weeklyOverview.push({
+      label: `${startD.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })} - ${new Date(
+        endD.getTime() - 86400000
+      ).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}`,
+      sales: wkInvoices.reduce((s, inv) => s + Number(inv.grand_total), 0),
+      profit: wkInvoices.reduce((s, inv) => s + Number(inv.estimated_profit), 0),
+      bills: wkInvoices.length,
+    });
+  }
+
+  const monthlyOverview = [];
+  for (let i = 5; i >= 0; i--) {
+    const mStart = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const mEnd = new Date(now.getFullYear(), now.getMonth() - i + 1, 1);
+    const mInvoices = invoices.filter((inv) => {
+      const t = new Date(inv.created_at);
+      return t >= mStart && t < mEnd;
+    });
+    monthlyOverview.push({
+      label: mStart.toLocaleDateString('en-IN', { month: 'short', year: '2-digit' }),
+      sales: mInvoices.reduce((s, inv) => s + Number(inv.grand_total), 0),
+      profit: mInvoices.reduce((s, inv) => s + Number(inv.estimated_profit), 0),
+      bills: mInvoices.length,
+    });
+  }
+
+  const recentInvoices = invoices.slice(0, 8);
+  if (recentInvoices.length > 0 && !recentInvoices[0].items) {
+    const recentIds = recentInvoices.map((inv) => Number(inv.id));
+    const itemsRes = await db.query(
+      'SELECT * FROM invoice_items WHERE invoice_id = ANY($1::int[]) ORDER BY id ASC',
+      [recentIds]
+    );
+    const itemsByInvoice = {};
+    for (const item of itemsRes.rows) {
+      if (!itemsByInvoice[item.invoice_id]) itemsByInvoice[item.invoice_id] = [];
+      itemsByInvoice[item.invoice_id].push(item);
+    }
+    for (const inv of recentInvoices) {
+      inv.items = itemsByInvoice[inv.id] || [];
+    }
+  }
+
+  return {
+    salesToday,
+    profitToday,
+    billsToday,
+    totalBills,
+    totalRevenue,
+    totalProfit,
+    totalProducts: products.length,
+    lowStockCount: lowStockProducts.length,
+    outOfStockCount: outOfStockProducts.length,
+    expiredCount: expiredProducts.length,
+    expiringSoonCount: expiringSoonProducts.length,
+    totalStockValue,
+    totalRetailValue,
+    totalCustomers: customers.length,
+    totalReceivables,
+    lowStockProducts: lowStockProducts.slice(0, 12),
+    outOfStockProducts: outOfStockProducts.slice(0, 12),
+    expiringProducts: [...expiredProducts, ...expiringSoonProducts].slice(0, 12),
+    recentInvoices,
+    dailyOverview,
+    weeklyOverview,
+    monthlyOverview,
+  };
+}
+
+// Single-round-trip combined bootstrap endpoint (replaces 4 parallel API calls on boot/refresh)
+app.get('/api/bootstrap', authenticateToken, async (req, res) => {
+  try {
+    const db = await getDb();
+    const isWorker = req.user?.role === 'worker';
+
+    const [settingsRes, productsRes, invoicesRes, customersRes] = await Promise.all([
+      db.query('SELECT * FROM settings WHERE id = 1'),
+      db.query('SELECT * FROM products ORDER BY name ASC, expiry_date ASC'),
+      db.query('SELECT * FROM invoices ORDER BY created_at DESC'),
+      db.query('SELECT * FROM customers ORDER BY name ASC'),
+    ]);
+
+    const rawSettings = settingsRes.rows[0] ? { ...settingsRes.rows[0] } : {};
+    delete rawSettings.gemini_api_key;
+
+    const rawProducts = productsRes.rows;
+    const invoices = invoicesRes.rows;
+    const customers = customersRes.rows.map((c) => ({
+      ...c,
+      is_active: c.is_active !== false,
+    }));
+
+    // Attach line items for recent 100 invoices in 1 single query (powers instant InvoicesView & smart billing suggestions)
+    const recentForItems = invoices.slice(0, 100);
+    if (recentForItems.length > 0) {
+      const ids = recentForItems.map((inv) => Number(inv.id));
+      const itemsRes = await db.query(
+        'SELECT * FROM invoice_items WHERE invoice_id = ANY($1::int[]) ORDER BY id ASC',
+        [ids]
+      );
+      const byInv = {};
+      for (const item of itemsRes.rows) {
+        if (!byInv[item.invoice_id]) byInv[item.invoice_id] = [];
+        byInv[item.invoice_id].push(item);
+      }
+      for (const inv of recentForItems) {
+        inv.items = byInv[inv.id] || [];
+      }
+    }
+
+    const dashboard = await buildDashboardMetrics(db, rawProducts, invoices, customers);
+
+    const safeProducts = isWorker
+      ? rawProducts.map((p) => ({ ...p, purchase_price: '0.00' }))
+      : rawProducts;
+
+    res.json({
+      settings: rawSettings,
+      dashboard,
+      products: safeProducts,
+      customers,
+      invoices: recentForItems,
+    });
+  } catch (err) {
+    console.error('Bootstrap error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/dashboard', authenticateToken, async (req, res) => {
   try {
     const db = await getDb();
-    const now = new Date();
-    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
-
     const [productsRes, invoicesRes, customersRes] = await Promise.all([
       db.query('SELECT * FROM products ORDER BY name ASC, expiry_date ASC'),
       db.query('SELECT * FROM invoices ORDER BY created_at DESC'),
       db.query('SELECT * FROM customers'),
     ]);
-    const products = productsRes.rows;
-    const invoices = invoicesRes.rows;
-    const customers = customersRes.rows;
-
-    const todayInvoices = invoices.filter((inv) => new Date(inv.created_at) >= new Date(todayStart));
-    const salesToday = todayInvoices.reduce((sum, inv) => sum + Number(inv.grand_total), 0);
-    const profitToday = todayInvoices.reduce((sum, inv) => sum + Number(inv.estimated_profit), 0);
-    const billsToday = todayInvoices.length;
-
-    const totalBills = invoices.length;
-    const totalRevenue = invoices.reduce((sum, inv) => sum + Number(inv.grand_total), 0);
-    const totalProfit = invoices.reduce((sum, inv) => sum + Number(inv.estimated_profit), 0);
-
-    const lowStockProducts = products.filter(
-      (p) => Number(p.stock) > 0 && Number(p.stock) <= Number(p.min_stock_level)
+    const metrics = await buildDashboardMetrics(
+      db,
+      productsRes.rows,
+      invoicesRes.rows,
+      customersRes.rows
     );
-    const outOfStockProducts = products.filter((p) => Number(p.stock) <= 0);
-
-    const ninetyDaysFromNow = new Date(now.getTime() + 90 * 24 * 60 * 60 * 1000);
-    const expiredProducts = [];
-    const expiringSoonProducts = [];
-
-    for (const p of products) {
-      if (p.expiry_date) {
-        const expDate = new Date(p.expiry_date.length === 7 ? `${p.expiry_date}-28` : p.expiry_date);
-        if (!isNaN(expDate.getTime())) {
-          if (expDate < now) {
-            expiredProducts.push(p);
-          } else if (expDate <= ninetyDaysFromNow) {
-            expiringSoonProducts.push(p);
-          }
-        }
-      }
-    }
-
-    const totalStockValue = products.reduce(
-      (sum, p) => sum + Math.max(0, Number(p.stock)) * Number(p.purchase_price),
-      0
-    );
-    const totalRetailValue = products.reduce(
-      (sum, p) => sum + Math.max(0, Number(p.stock)) * Number(p.selling_price),
-      0
-    );
-
-    const totalReceivables = customers.reduce((sum, c) => sum + Math.max(0, Number(c.balance)), 0);
-
-    const dailyOverview = [];
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
-      const nextD = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i + 1);
-      const dayInvoices = invoices.filter((inv) => {
-        const t = new Date(inv.created_at);
-        return t >= d && t < nextD;
-      });
-      dailyOverview.push({
-        label: d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }),
-        date: d.toISOString().split('T')[0],
-        sales: dayInvoices.reduce((s, inv) => s + Number(inv.grand_total), 0),
-        profit: dayInvoices.reduce((s, inv) => s + Number(inv.estimated_profit), 0),
-        bills: dayInvoices.length,
-      });
-    }
-
-    const weeklyOverview = [];
-    for (let i = 3; i >= 0; i--) {
-      const endD = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i * 7 + 1);
-      const startD = new Date(endD.getTime() - 7 * 24 * 60 * 60 * 1000);
-      const wkInvoices = invoices.filter((inv) => {
-        const t = new Date(inv.created_at);
-        return t >= startD && t < endD;
-      });
-      weeklyOverview.push({
-        label: `${startD.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })} - ${new Date(
-          endD.getTime() - 86400000
-        ).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}`,
-        sales: wkInvoices.reduce((s, inv) => s + Number(inv.grand_total), 0),
-        profit: wkInvoices.reduce((s, inv) => s + Number(inv.estimated_profit), 0),
-        bills: wkInvoices.length,
-      });
-    }
-
-    const monthlyOverview = [];
-    for (let i = 5; i >= 0; i--) {
-      const mStart = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const mEnd = new Date(now.getFullYear(), now.getMonth() - i + 1, 1);
-      const mInvoices = invoices.filter((inv) => {
-        const t = new Date(inv.created_at);
-        return t >= mStart && t < mEnd;
-      });
-      monthlyOverview.push({
-        label: mStart.toLocaleDateString('en-IN', { month: 'short', year: '2-digit' }),
-        sales: mInvoices.reduce((s, inv) => s + Number(inv.grand_total), 0),
-        profit: mInvoices.reduce((s, inv) => s + Number(inv.estimated_profit), 0),
-        bills: mInvoices.length,
-      });
-    }
-
-    const recentInvoices = invoices.slice(0, 8);
-    if (recentInvoices.length > 0) {
-      const recentIds = recentInvoices.map((inv) => Number(inv.id));
-      const itemsRes = await db.query(
-        'SELECT * FROM invoice_items WHERE invoice_id = ANY($1::int[]) ORDER BY id ASC',
-        [recentIds]
-      );
-      const itemsByInvoice = {};
-      for (const item of itemsRes.rows) {
-        if (!itemsByInvoice[item.invoice_id]) itemsByInvoice[item.invoice_id] = [];
-        itemsByInvoice[item.invoice_id].push(item);
-      }
-      for (const inv of recentInvoices) {
-        inv.items = itemsByInvoice[inv.id] || [];
-      }
-    }
-
-    res.json({
-      salesToday,
-      profitToday,
-      billsToday,
-      totalBills,
-      totalRevenue,
-      totalProfit,
-      totalProducts: products.length,
-      lowStockCount: lowStockProducts.length,
-      outOfStockCount: outOfStockProducts.length,
-      expiredCount: expiredProducts.length,
-      expiringSoonCount: expiringSoonProducts.length,
-      totalStockValue,
-      totalRetailValue,
-      totalCustomers: customers.length,
-      totalReceivables,
-      lowStockProducts: lowStockProducts.slice(0, 12),
-      outOfStockProducts: outOfStockProducts.slice(0, 12),
-      expiringProducts: [...expiredProducts, ...expiringSoonProducts].slice(0, 12),
-      recentInvoices,
-      dailyOverview,
-      weeklyOverview,
-      monthlyOverview,
-    });
+    res.json(metrics);
   } catch (err) {
     console.error('Dashboard error:', err);
     res.status(500).json({ error: err.message });
@@ -2747,17 +2812,16 @@ async function processInvoiceCreation(tx, payload, performer, isOfflineSync = fa
   const savedInvoice = invInsert.rows[0];
   savedInvoice.items = [];
 
-  for (const pi of preparedItems) {
-    const itemIns = await tx.query(
-      `INSERT INTO invoice_items (
-        invoice_id, product_id, product_name, sku, hsn_code, batch_number,
-        expiry_date, pack_size, quantity, purchase_price, unit_price, mrp,
-        item_discount_percent, item_discount_amount, gst_percentage,
-        taxable_amount, gst_amount, line_total
-      ) VALUES (
-        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18
-      ) RETURNING *`,
-      [
+  // Batched bulk inserts & stock updates (3 round-trips total instead of 3 * N sequential queries!)
+  if (preparedItems.length > 0) {
+    const itemPlaceholders = [];
+    const itemParams = [];
+    let idx = 1;
+    for (const pi of preparedItems) {
+      itemPlaceholders.push(
+        `($${idx++},$${idx++},$${idx++},$${idx++},$${idx++},$${idx++},$${idx++},$${idx++},$${idx++},$${idx++},$${idx++},$${idx++},$${idx++},$${idx++},$${idx++},$${idx++},$${idx++},$${idx++})`
+      );
+      itemParams.push(
         savedInvoice.id,
         pi.product ? pi.product.id : null,
         pi.product_name,
@@ -2775,41 +2839,75 @@ async function processInvoiceCreation(tx, payload, performer, isOfflineSync = fa
         pi.gst_percentage,
         pi.taxable_amount,
         pi.gst_amount,
-        pi.line_total,
-      ]
-    );
-    savedInvoice.items.push(itemIns.rows[0]);
+        pi.line_total
+      );
+    }
 
-    if (pi.product) {
+    const bulkItemsRes = await tx.query(
+      `INSERT INTO invoice_items (
+        invoice_id, product_id, product_name, sku, hsn_code, batch_number,
+        expiry_date, pack_size, quantity, purchase_price, unit_price, mrp,
+        item_discount_percent, item_discount_amount, gst_percentage,
+        taxable_amount, gst_amount, line_total
+      ) VALUES ${itemPlaceholders.join(', ')} RETURNING *`,
+      itemParams
+    );
+    savedInvoice.items = bulkItemsRes.rows;
+
+    const finalStockByProductId = new Map();
+    const movementPlaceholders = [];
+    const movementParams = [];
+    let mIdx = 1;
+
+    for (const pi of preparedItems) {
+      if (!pi.product) continue;
       const prevStock = Number(pi.product.stock);
       const newStock = Math.max(0, prevStock - pi.quantity);
       pi.product.stock = newStock;
+      finalStockByProductId.set(pi.product.id, newStock);
 
-      await tx.query(
-        'UPDATE products SET stock = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
-        [newStock, pi.product.id]
+      movementPlaceholders.push(
+        `($${mIdx++},$${mIdx++},$${mIdx++},'SALE',$${mIdx++},$${mIdx++},$${mIdx++},$${mIdx++},$${mIdx++},$${mIdx++},$${mIdx++})`
       );
+      movementParams.push(
+        pi.product.id,
+        pi.product_name,
+        pi.batch_number,
+        -pi.quantity,
+        prevStock,
+        newStock,
+        pi.unit_price,
+        invoiceNumber,
+        `Sold via Invoice ${invoiceNumber} to ${custName}${isOfflineSync ? ' (Offline Sync)' : ''}`,
+        performer
+      );
+    }
 
-      await tx.query(
-        `INSERT INTO stock_movements (
-          product_id, product_name, batch_number, movement_type, quantity_change,
-          previous_stock, new_stock, unit_cost, reference_id, reason, performed_by
-        ) VALUES ($1,$2,$3,'SALE',$4,$5,$6,$7,$8,$9,$10)`,
-        [
-          pi.product.id,
-          pi.product_name,
-          pi.batch_number,
-          -pi.quantity,
-          prevStock,
-          newStock,
-          pi.unit_price,
-          invoiceNumber,
-          `Sold via Invoice ${invoiceNumber} to ${custName}${
-            isOfflineSync ? ' (Offline Sync)' : ''
-          }`,
-          performer,
-        ]
-      );
+    if (finalStockByProductId.size > 0) {
+      const stockValueRows = [];
+      const stockParams = [];
+      let sIdx = 1;
+      for (const [prodId, newStock] of finalStockByProductId.entries()) {
+        stockValueRows.push(`($${sIdx++}::int, $${sIdx++}::int)`);
+        stockParams.push(prodId, newStock);
+      }
+
+      await Promise.all([
+        tx.query(
+          `UPDATE products AS p
+           SET stock = v.new_stock, updated_at = CURRENT_TIMESTAMP
+           FROM (VALUES ${stockValueRows.join(', ')}) AS v(id, new_stock)
+           WHERE p.id = v.id`,
+          stockParams
+        ),
+        tx.query(
+          `INSERT INTO stock_movements (
+            product_id, product_name, batch_number, movement_type, quantity_change,
+            previous_stock, new_stock, unit_cost, reference_id, reason, performed_by
+          ) VALUES ${movementPlaceholders.join(', ')}`,
+          movementParams
+        ),
+      ]);
     }
   }
 

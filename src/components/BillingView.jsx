@@ -15,6 +15,8 @@ import {
   Edit3,
   Layers,
   Sparkles,
+  Lightbulb,
+  Zap,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
 import { formatCurrency } from '../utils/exportAndPdf';
@@ -24,11 +26,14 @@ const BillScannerModal = lazy(() => import('./BillScannerModal'));
 export default function BillingView({
   products = [],
   customers = [],
+  invoices = [],
   settings = {},
   onBillCreated,
   onPreviewInvoice,
   onRefresh,
+  user,
 }) {
+  const isWorker = user?.role === 'worker';
   const symbol = settings?.currency_symbol || '₹';
   const paymentMethods = Array.isArray(settings?.payment_methods)
     ? settings.payment_methods
@@ -141,20 +146,246 @@ export default function BillingView({
     return Array.from(set);
   }, [products]);
 
+  // Pre-index products once for instant search + FEFO (First-Expiry-First-Out) batch recommendations
+  const { indexedProducts, bestBatchIds, expiringSoonIds, inStockByName } = useMemo(() => {
+    const now = Date.now();
+    const ninetyDaysMs = 90 * 24 * 60 * 60 * 1000;
+    const byName = new Map();
+    const expSoon = new Set();
+
+    const indexed = products.map((p) => {
+      const nameLower = (p.name || '').toLowerCase();
+      const searchBlob = `${nameLower} ${(p.sku || '').toLowerCase()} ${(p.barcode || '').toLowerCase()} ${(p.batch_number || '').toLowerCase()} ${(p.manufacturer || '').toLowerCase()}`;
+      const expStr = p.expiry_date || '';
+      const expMs = expStr
+        ? new Date(expStr.length === 7 ? `${expStr}-28` : expStr).getTime()
+        : Number.MAX_SAFE_INTEGER;
+      const isExpired = !isNaN(expMs) && expMs < now;
+      const isExpSoon = !isNaN(expMs) && expMs >= now && expMs - now <= ninetyDaysMs;
+      if (isExpSoon) expSoon.add(p.id);
+
+      if (Number(p.stock || 0) > 0) {
+        if (!byName.has(nameLower)) byName.set(nameLower, []);
+        byName.get(nameLower).push({ product: p, expMs: isNaN(expMs) ? Number.MAX_SAFE_INTEGER : expMs, isExpired });
+      }
+      return { product: p, searchBlob };
+    });
+
+    const bestIds = new Set();
+    for (const [, list] of byName.entries()) {
+      if (list.length > 1) {
+        const nonExpired = list.filter((x) => !x.isExpired).sort((a, b) => a.expMs - b.expMs);
+        if (nonExpired.length > 0) {
+          bestIds.add(nonExpired[0].product.id);
+        }
+      }
+    }
+
+    return {
+      indexedProducts: indexed,
+      bestBatchIds: bestIds,
+      expiringSoonIds: expSoon,
+      inStockByName: byName,
+    };
+  }, [products]);
+
+  const cartQtyByProductId = useMemo(() => {
+    const m = new Map();
+    for (const item of cart) {
+      m.set(item.product_id, item.quantity);
+    }
+    return m;
+  }, [cart]);
+
   const filteredProducts = useMemo(() => {
     const q = deferredSearchQuery.trim().toLowerCase();
-    return products.filter((p) => {
-      if (selectedCategory !== 'All' && p.category !== selectedCategory) return false;
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
-        (p.barcode && p.barcode.toLowerCase().includes(q)) ||
-        (p.batch_number && p.batch_number.toLowerCase().includes(q)) ||
-        (p.manufacturer && p.manufacturer.toLowerCase().includes(q))
+    const out = [];
+    for (let i = 0; i < indexedProducts.length; i++) {
+      const { product: p, searchBlob } = indexedProducts[i];
+      if (selectedCategory !== 'All' && p.category !== selectedCategory) continue;
+      if (q && !searchBlob.includes(q)) continue;
+      out.push(p);
+    }
+    return out;
+  }, [indexedProducts, deferredSearchQuery, selectedCategory]);
+
+  // Selected Customer Object (for pending due badge & personalized history suggestions)
+  const selectedCustomerObj = useMemo(() => {
+    if (!selectedCustomerId) return null;
+    return customers.find((c) => String(c.id) === String(selectedCustomerId)) || null;
+  }, [customers, selectedCustomerId]);
+
+  // Smart Real-Time Billing Suggestions (0ms client-side using real sales history + stock)
+  const smartSuggestions = useMemo(() => {
+    const inStockProducts = products.filter((p) => Number(p.stock || 0) > 0);
+    if (inStockProducts.length === 0) return { heading: '', items: [] };
+
+    const cartNamesLower = new Set(cart.map((c) => (c.product_name || '').toLowerCase()));
+    const cartProductIds = new Set(cart.map((c) => c.product_id));
+
+    const pickBestBatch = (nameLower, fallbackId = null) => {
+      const matches = inStockByName.get(nameLower);
+      if (matches && matches.length > 0) {
+        const sorted = [...matches].sort((a, b) => a.expMs - b.expMs);
+        return sorted[0].product;
+      }
+      if (fallbackId) {
+        return inStockProducts.find((p) => Number(p.id) === Number(fallbackId)) || null;
+      }
+      return null;
+    };
+
+    // 1. Customer-Specific History Suggestions when a customer is selected
+    if (selectedCustomerObj && invoices.length > 0) {
+      const custNameLower = (selectedCustomerObj.name || '').toLowerCase();
+      const custPhone = (selectedCustomerObj.phone || '').trim();
+      const custInvs = invoices.filter(
+        (inv) =>
+          (inv.customer_id && Number(inv.customer_id) === Number(selectedCustomerObj.id)) ||
+          (custPhone && inv.customer_phone === custPhone) ||
+          (inv.customer_name && inv.customer_name.toLowerCase() === custNameLower)
       );
-    });
-  }, [products, deferredSearchQuery, selectedCategory]);
+
+      if (custInvs.length > 0) {
+        const freq = new Map();
+        for (const inv of custInvs) {
+          for (const it of inv.items || []) {
+            const nm = (it.product_name || '').toLowerCase();
+            if (!nm || cartNamesLower.has(nm)) continue;
+            const prev = freq.get(nm) || { count: 0, lastRate: Number(it.unit_price || 0), productId: it.product_id };
+            prev.count += Number(it.quantity || 1);
+            freq.set(nm, prev);
+          }
+        }
+        const custSuggested = [];
+        for (const [nm, meta] of [...freq.entries()].sort((a, b) => b[1].count - a[1].count)) {
+          const prod = pickBestBatch(nm, meta.productId);
+          if (prod && !cartProductIds.has(prod.id)) {
+            custSuggested.push({
+              product: prod,
+              reason: `Bought before`,
+              lastRate: meta.lastRate,
+            });
+          }
+          if (custSuggested.length >= 6) break;
+        }
+        if (custSuggested.length > 0) {
+          return {
+            heading: `Previously Bought by ${selectedCustomerObj.name}`,
+            items: custSuggested,
+          };
+        }
+      }
+    }
+
+    // 2. Co-occurrence ("Frequently Billed Together") when cart has items
+    if (cart.length > 0 && invoices.length > 0) {
+      const coScore = new Map();
+      for (const inv of invoices) {
+        const invItems = inv.items || [];
+        const hasOverlap = invItems.some((it) =>
+          cartNamesLower.has((it.product_name || '').toLowerCase())
+        );
+        if (!hasOverlap) continue;
+        for (const it of invItems) {
+          const nm = (it.product_name || '').toLowerCase();
+          if (!nm || cartNamesLower.has(nm)) continue;
+          coScore.set(nm, (coScore.get(nm) || 0) + 1);
+        }
+      }
+      const paired = [];
+      for (const [nm] of [...coScore.entries()].sort((a, b) => b[1] - a[1])) {
+        const prod = pickBestBatch(nm);
+        if (prod && !cartProductIds.has(prod.id)) {
+          paired.push({ product: prod, reason: 'Often billed together' });
+        }
+        if (paired.length >= 6) break;
+      }
+      if (paired.length > 0) {
+        return { heading: 'Often Billed Together — Quick Add', items: paired };
+      }
+    }
+
+    // 3. Fast-Moving / Popular Medicines (from real sales frequency, fallback to highest-stock items)
+    const globalFreq = new Map();
+    for (const inv of invoices) {
+      for (const it of inv.items || []) {
+        const nm = (it.product_name || '').toLowerCase();
+        if (!nm || cartNamesLower.has(nm)) continue;
+        globalFreq.set(nm, (globalFreq.get(nm) || 0) + Number(it.quantity || 1));
+      }
+    }
+
+    const popular = [];
+    const usedIds = new Set();
+    for (const [nm] of [...globalFreq.entries()].sort((a, b) => b[1] - a[1])) {
+      const prod = pickBestBatch(nm);
+      if (prod && !cartProductIds.has(prod.id) && !usedIds.has(prod.id)) {
+        usedIds.add(prod.id);
+        popular.push({ product: prod, reason: 'Fast moving' });
+      }
+      if (popular.length >= 6) break;
+    }
+
+    // Fill remaining slots with same-category or top-stocked medicines so suggestions are always helpful
+    if (popular.length < 5) {
+      const cartCategories = new Set(
+        cart
+          .map((c) => products.find((p) => p.id === c.product_id)?.category)
+          .filter(Boolean)
+      );
+      const candidates = [...inStockProducts].sort((a, b) => {
+        const aCat = cartCategories.has(a.category) ? 1 : 0;
+        const bCat = cartCategories.has(b.category) ? 1 : 0;
+        if (aCat !== bCat) return bCat - aCat;
+        return Number(b.stock || 0) - Number(a.stock || 0);
+      });
+      for (const p of candidates) {
+        if (
+          !cartProductIds.has(p.id) &&
+          !cartNamesLower.has((p.name || '').toLowerCase()) &&
+          !usedIds.has(p.id)
+        ) {
+          usedIds.add(p.id);
+          popular.push({
+            product: p,
+            reason: cartCategories.has(p.category) ? `Same category (${p.category})` : 'In stock',
+          });
+        }
+        if (popular.length >= 6) break;
+      }
+    }
+
+    return {
+      heading: cart.length > 0 ? 'Suggested Medicines — Quick Add' : 'Quick-Add Suggestions (Fast Moving)',
+      items: popular,
+    };
+  }, [products, invoices, selectedCustomerObj, cart, inStockByName]);
+
+  // Live Rate & Margin Guardrails for current bill items
+  const liveBillHints = useMemo(() => {
+    const hints = [];
+    for (const item of cart) {
+      const rate = Number(item.unit_price || 0);
+      const mrp = Number(item.mrp || 0);
+      const purch = Number(item.purchase_price || 0);
+      if (mrp > 0 && rate > mrp) {
+        hints.push({
+          type: 'error',
+          text: `"${item.product_name}" rate (${formatCurrency(rate, symbol)}) is higher than MRP (${formatCurrency(mrp, symbol)}).`,
+        });
+      } else if (!isWorker && purch > 0 && rate < purch) {
+        hints.push({
+          type: 'warn',
+          text: `"${item.product_name}" rate (${formatCurrency(rate, symbol)}) is below Purchase Cost (${formatCurrency(purch, symbol)}).`,
+        });
+      }
+    }
+    return hints;
+  }, [cart, isWorker, symbol]);
+
+  // Out-of-stock alternate batch suggestion
+  const [altBatchSuggestion, setAltBatchSuggestion] = useState(null);
 
   const activeCustomers = useMemo(
     () => customers.filter((c) => c.is_active !== false),
@@ -230,12 +461,22 @@ export default function BillingView({
     }
   };
 
-  const addProductBatchToBill = (product) => {
+  const addProductBatchToBill = (product, preferredRate = null) => {
     setError('');
+    setAltBatchSuggestion(null);
     const availStock = Number(product.stock || 0);
     if (availStock <= 0) {
+      const altList = inStockByName.get((product.name || '').toLowerCase()) || [];
+      const altBatch = altList.sort((a, b) => a.expMs - b.expMs)[0]?.product || null;
+      if (altBatch) {
+        setAltBatchSuggestion({ requested: product, alternative: altBatch });
+      }
       setError(
-        `"${product.name}" (Batch: ${product.batch_number}) has 0 stock. Please select another batch or add stock.`
+        `"${product.name}" (Batch: ${product.batch_number}) has 0 stock.${
+          altBatch
+            ? ` Suggested available batch: ${altBatch.batch_number} (Stock: ${altBatch.stock}).`
+            : ' Please select another batch or add stock.'
+        }`
       );
       return;
     }
@@ -258,6 +499,11 @@ export default function BillingView({
         return updated;
       }
 
+      const unitPriceVal =
+        preferredRate && Number(preferredRate) > 0
+          ? Number(preferredRate)
+          : Number(product.selling_price);
+
       return [
         ...prev,
         {
@@ -275,7 +521,7 @@ export default function BillingView({
           free_quantity: 0,
           purchase_price: Number(product.purchase_price || 0),
           mrp: Number(product.mrp || product.selling_price),
-          unit_price: Number(product.selling_price),
+          unit_price: unitPriceVal,
           item_discount_percent: 0,
           gst_percentage: Number(product.gst_percentage ?? settings?.default_gst_rate ?? 12),
         },
@@ -582,10 +828,15 @@ export default function BillingView({
       });
 
       clearBill();
-      await fetchNextNumber();
+      // Optimistically bump displayed invoice number in 0ms so Print Modal opens instantly
+      setNextInvoiceNo((prev) => {
+        const m = String(prev || '').match(/^(.*?)(\d+)$/);
+        return m ? `${m[1]}${parseInt(m[2], 10) + 1}` : prev;
+      });
       if (onBillCreated) {
         onBillCreated(savedInvoice);
       }
+      fetchNextNumber();
     } catch (err) {
       setError(err.message || 'Failed to save bill.');
     } finally {
@@ -769,7 +1020,17 @@ export default function BillingView({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search medicine name, batch number, code/SKU..."
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && searchQuery.trim()) {
+                  e.preventDefault();
+                  const topMatch = filteredProducts.find((p) => Number(p.stock) > 0);
+                  if (topMatch) {
+                    addProductBatchToBill(topMatch);
+                    setSearchQuery('');
+                  }
+                }
+              }}
+              placeholder="Search medicine, batch, SKU (Press Enter to quick-add)..."
               className="w-full pl-10 pr-4 py-2.5 text-xs sm:text-sm bg-white rounded-xl border border-slate-300 focus:border-sky-600 focus:ring-2 focus:ring-sky-100 outline-none"
             />
           </div>
@@ -803,29 +1064,44 @@ export default function BillingView({
               const lowStock =
                 Number(product.stock) > 0 &&
                 Number(product.stock) <= Number(product.min_stock_level);
-              const inCartItem = cart.find((c) => c.product_id === product.id);
+              const inCartQty = cartQtyByProductId.get(product.id);
+              const isBestBatch = bestBatchIds.has(product.id);
+              const isExpSoon = expiringSoonIds.has(product.id);
 
               return (
                 <div
                   key={product.id}
-                  onClick={() => !outOfStock && addProductBatchToBill(product)}
+                  onClick={() => addProductBatchToBill(product)}
                   className={`p-3 rounded-xl flex items-center justify-between gap-3 transition ${
                     outOfStock
-                      ? 'opacity-55 bg-slate-50 cursor-not-allowed'
+                      ? 'opacity-65 bg-slate-50 hover:bg-amber-50/40 cursor-pointer'
                       : 'hover:bg-sky-50/70 cursor-pointer'
                   }`}
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="font-bold text-xs sm:text-sm text-slate-900 truncate">
                         {product.name}
                       </span>
                       <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 font-mono text-[11px] font-bold">
                         Batch: {product.batch_number}
                       </span>
-                      {inCartItem && (
+                      {isBestBatch && (
+                        <span
+                          className="px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-bold"
+                          title="Earliest non-expired batch (FEFO recommended)"
+                        >
+                          Best Batch
+                        </span>
+                      )}
+                      {isExpSoon && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">
+                          Exp Soon
+                        </span>
+                      )}
+                      {inCartQty && (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800">
-                          In Bill: {inCartItem.quantity}
+                          In Bill: {inCartQty}
                         </span>
                       )}
                     </div>
@@ -1201,7 +1477,76 @@ export default function BillingView({
                 </div>
               </div>
             )}
+            {selectedCustomerObj && Number(selectedCustomerObj.balance || 0) > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                <span className="font-semibold">
+                  Pending Account Balance for {selectedCustomerObj.name}:{' '}
+                  <strong className="text-red-700">
+                    {formatCurrency(selectedCustomerObj.balance, symbol)}
+                  </strong>
+                </span>
+                <span className="text-[10px] text-amber-700">
+                  Tip: Collect dues or confirm payment mode before credit billing
+                </span>
+              </div>
+            )}
           </div>
+
+          {/* Alternate In-Stock Batch Suggestion Banner */}
+          {altBatchSuggestion && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="text-amber-900">
+                <span className="font-bold">Available Alternate Batch Found:</span>{' '}
+                <strong>{altBatchSuggestion.alternative.name}</strong> — Batch{' '}
+                <span className="font-mono font-bold">
+                  {altBatchSuggestion.alternative.batch_number}
+                </span>{' '}
+                (Exp: {altBatchSuggestion.alternative.expiry_date}, Stock:{' '}
+                {altBatchSuggestion.alternative.stock})
+              </div>
+              <button
+                type="button"
+                onClick={() => addProductBatchToBill(altBatchSuggestion.alternative)}
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Available Batch
+              </button>
+            </div>
+          )}
+
+          {/* Smart Real-Time Billing Suggestions Strip */}
+          {smartSuggestions.items.length > 0 && (
+            <div className="rounded-xl border border-sky-200/80 bg-gradient-to-r from-sky-50/70 to-indigo-50/40 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-sky-900 uppercase tracking-wider flex items-center gap-1.5">
+                  <Lightbulb className="w-3.5 h-3.5 text-amber-500" />
+                  {smartSuggestions.heading}
+                </span>
+                <span className="text-[10px] text-sky-700 font-medium flex items-center gap-1">
+                  <Zap className="w-3 h-3" />
+                  1-Click Add
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {smartSuggestions.items.map(({ product, lastRate }) => (
+                  <button
+                    key={product.id}
+                    type="button"
+                    onClick={() => addProductBatchToBill(product, lastRate || null)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-sky-600 hover:text-white border border-sky-200 text-slate-800 text-[11px] font-semibold shadow-2xs transition cursor-pointer group"
+                    title={`Batch: ${product.batch_number} • Exp: ${product.expiry_date} • Stock: ${product.stock}`}
+                  >
+                    <Plus className="w-3 h-3 text-sky-600 group-hover:text-white shrink-0" />
+                    <span className="font-bold">{product.name}</span>
+                    <span className="text-[10px] text-slate-500 group-hover:text-sky-100">
+                      {formatCurrency(lastRate || product.selling_price, symbol)} • Qty {product.stock}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Editable Line Items Table */}
           <div className="border border-slate-200 rounded-xl overflow-hidden">
@@ -1367,6 +1712,25 @@ export default function BillingView({
               </table>
             </div>
           </div>
+
+          {/* Live Rate & Margin Guardrail Suggestions */}
+          {liveBillHints.length > 0 && (
+            <div className="space-y-1.5">
+              {liveBillHints.map((hint, idx) => (
+                <div
+                  key={idx}
+                  className={`px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-2 ${
+                    hint.type === 'error'
+                      ? 'bg-red-50 border-red-200 text-red-800'
+                      : 'bg-amber-50 border-amber-200 text-amber-900'
+                  }`}
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{hint.text}</span>
+                </div>
+              ))}
+            </div>
+          )}
 
           {/* Discounts, Tax Settings & Payment Summary */}
           <div className="grid grid-cols-1 md:grid-cols-12 gap-5 pt-2">

@@ -96,6 +96,13 @@ async function mirrorServerResponseToIndexedDb(endpoint, method, data, bodyObj =
           await idbSetKv('offline_auth_profiles', existing);
         }
       }
+    } else if (method === 'GET' && endpoint === '/api/bootstrap' && data) {
+      await Promise.all([
+        data.settings ? idbSetKv('settings', data.settings) : Promise.resolve(),
+        Array.isArray(data.products) ? idbReplaceAll('products', data.products) : Promise.resolve(),
+        Array.isArray(data.customers) ? idbReplaceAll('customers', data.customers) : Promise.resolve(),
+        Array.isArray(data.invoices) ? idbReplaceAll('invoices', data.invoices) : Promise.resolve(),
+      ]);
     } else if (method === 'GET' && endpoint === '/api/auth/me' && data.id) {
       await idbSetKv('owner_profile', data);
     } else if (endpoint === '/api/settings' && data) {
@@ -197,7 +204,32 @@ async function handleOfflineRequest(endpoint, method, body) {
     return settings;
   }
 
-  // 3. Dashboard
+  // 3. Combined Bootstrap & Dashboard
+  if (endpoint === '/api/bootstrap') {
+    const [settings, dashboard, allProducts, customers, allInvoices, cachedProfile] =
+      await Promise.all([
+        handleOfflineRequest('/api/settings', 'GET', null),
+        computeLocalDashboard(),
+        idbGetAll('products'),
+        idbGetAll('customers'),
+        idbGetAll('invoices'),
+        idbGetKv('owner_profile', {}),
+      ]);
+    const safeProducts =
+      cachedProfile?.role === 'worker'
+        ? allProducts.map((p) => ({ ...p, purchase_price: '0.00' }))
+        : allProducts;
+    return {
+      settings,
+      dashboard,
+      products: safeProducts.sort((a, b) => (a.name || '').localeCompare(b.name || '')),
+      customers: customers.sort((a, b) => (a.name || '').localeCompare(b.name || '')),
+      invoices: allInvoices
+        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+        .slice(0, 100),
+    };
+  }
+
   if (endpoint === '/api/dashboard') {
     return await computeLocalDashboard();
   }

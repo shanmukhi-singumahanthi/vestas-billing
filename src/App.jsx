@@ -78,6 +78,7 @@ export default function App() {
   const [dashboard, setDashboard] = useState(null);
   const [products, setProducts] = useState([]);
   const [customers, setCustomers] = useState([]);
+  const [invoices, setInvoices] = useState([]);
 
   // Offline & Synchronization State
   const [isOffline, setIsOffline] = useState(isBrowserOffline());
@@ -154,6 +155,20 @@ export default function App() {
 
   const fetchAllCoreData = useCallback(async () => {
     if (!getAuthToken()) return;
+    try {
+      const boot = await apiRequest('/api/bootstrap');
+      if (boot && (boot.settings || boot.products || boot.dashboard)) {
+        if (boot.settings) setSettings(boot.settings);
+        if (boot.dashboard) setDashboard(boot.dashboard);
+        if (Array.isArray(boot.products)) setProducts(boot.products);
+        if (Array.isArray(boot.customers)) setCustomers(boot.customers);
+        if (Array.isArray(boot.invoices)) setInvoices(boot.invoices);
+        await refreshSyncQueueState();
+        return;
+      }
+    } catch {
+      // Fallback to individual endpoints if needed
+    }
     try {
       const [settingsRes, dashRes, prodRes, custRes] = await Promise.all([
         apiRequest('/api/settings'),
@@ -346,12 +361,13 @@ export default function App() {
     // 1. Instant Stale-While-Revalidate Hydration from IndexedDB (<50ms boot)
     (async () => {
       try {
-        const [cachedUser, cachedSettings, cachedProducts, cachedCustomers, cachedDash] =
+        const [cachedUser, cachedSettings, cachedProducts, cachedCustomers, cachedInvoices, cachedDash] =
           await Promise.all([
             idbGetKv('owner_profile', null),
             idbGetKv('settings', null),
             idbGetAll('products'),
             idbGetAll('customers'),
+            idbGetAll('invoices'),
             computeLocalDashboard().catch(() => null),
           ]);
         if (cancelled) return;
@@ -365,6 +381,7 @@ export default function App() {
         if (cachedSettings) setSettings((prev) => (prev?.id ? prev : cachedSettings));
         if (cachedProducts?.length) setProducts((prev) => (prev.length ? prev : cachedProducts));
         if (cachedCustomers?.length) setCustomers((prev) => (prev.length ? prev : cachedCustomers));
+        if (cachedInvoices?.length) setInvoices((prev) => (prev.length ? prev : cachedInvoices));
         if (cachedDash && cachedDash.totalProducts > 0) {
           setDashboard((prev) => prev || cachedDash);
         }
@@ -775,6 +792,7 @@ export default function App() {
               <BillingView
                 products={products}
                 customers={customers}
+                invoices={invoices}
                 settings={settings}
                 onBillCreated={handleBillCreated}
                 onPreviewInvoice={setSelectedInvoice}
