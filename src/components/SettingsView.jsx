@@ -58,7 +58,7 @@ export default function SettingsView({ settings = {}, onSettingsSaved, onFullRef
     invoice_prefix: 'VP-',
     next_invoice_number: 1001,
     default_invoice_format: 'A4',
-    default_gst_rate: 12,
+    default_gst_rate: 5,
     enable_gst: true,
     tax_inclusive: false,
     currency_symbol: '₹',

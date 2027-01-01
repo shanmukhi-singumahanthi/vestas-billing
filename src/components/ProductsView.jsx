@@ -41,7 +41,7 @@ const EMPTY_PRODUCT = {
   purchase_price: '',
   selling_price: '',
   mrp: '',
-  gst_percentage: 12,
+  gst_percentage: 5,
   stock: '',
   min_stock_level: 25,
 };
@@ -115,7 +115,7 @@ export default function ProductsView({ products = [], settings = {}, onRefresh, 
     setFormData({
       ...EMPTY_PRODUCT,
       sku: nextCode,
-      gst_percentage: settings?.default_gst_rate ?? 12,
+      gst_percentage: settings?.default_gst_rate ?? 5,
       min_stock_level: settings?.low_stock_threshold ?? 25,
     });
     setModalOpen(true);
@@ -137,7 +137,7 @@ export default function ProductsView({ products = [], settings = {}, onRefresh, 
       purchase_price: product.purchase_price ?? '',
       selling_price: product.selling_price ?? '',
       mrp: product.mrp ?? '',
-      gst_percentage: product.gst_percentage ?? 12,
+      gst_percentage: product.gst_percentage ?? 5,
       stock: '',
       min_stock_level: product.min_stock_level ?? 25,
     });
@@ -160,7 +160,7 @@ export default function ProductsView({ products = [], settings = {}, onRefresh, 
       purchase_price: product.purchase_price ?? 0,
       selling_price: product.selling_price ?? 0,
       mrp: product.mrp ?? 0,
-      gst_percentage: product.gst_percentage ?? 12,
+      gst_percentage: product.gst_percentage ?? 5,
       stock: product.stock ?? 0,
       min_stock_level: product.min_stock_level ?? 20,
     });

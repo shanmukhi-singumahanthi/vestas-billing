@@ -180,7 +180,7 @@ async function handleOfflineRequest(endpoint, method, body) {
       invoice_prefix: 'VP-',
       next_invoice_number: 1001,
       default_invoice_format: 'A4',
-      default_gst_rate: 12,
+      default_gst_rate: 5,
       enable_gst: true,
       tax_inclusive: false,
       currency_symbol: '₹',
@@ -283,7 +283,7 @@ async function handleOfflineRequest(endpoint, method, body) {
         purchase_price: Math.max(0, parseFloat(body.purchase_price || 0)),
         selling_price: Math.max(0, parseFloat(body.selling_price || 0)),
         mrp: Math.max(0, parseFloat(body.mrp || body.selling_price || 0)),
-        gst_percentage: Math.max(0, parseFloat(body.gst_percentage ?? 12)),
+        gst_percentage: Math.max(0, parseFloat(body.gst_percentage ?? 5)),
         stock: Math.max(0, parseInt(body.stock || 0, 10)),
         min_stock_level: Math.max(0, parseInt(body.min_stock_level ?? 20, 10)),
         offline_pending: true,
@@ -556,7 +556,7 @@ async function handleOfflineRequest(endpoint, method, body) {
         const afterItemDisc = +(gross - itemDiscAmt).toFixed(2);
 
         const gstPct = gstEnabled
-          ? parseFloat(item.gst_percentage ?? prod?.gst_percentage ?? 12)
+          ? parseFloat(item.gst_percentage ?? prod?.gst_percentage ?? 5)
           : 0;
         let taxable = afterItemDisc;
         let gstAmt = 0;

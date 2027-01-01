@@ -15,8 +15,6 @@ import {
   Edit3,
   Layers,
   Sparkles,
-  Lightbulb,
-  Zap,
   Maximize2,
   Minimize2,
   ChevronDown,
@@ -124,8 +122,8 @@ export default function BillingView({
     purchase_price: '',
     selling_price: '',
     mrp: '',
-    item_discount_percent: 0,
-    gst_percentage: 12,
+    item_discount_percent: '',
+    gst_percentage: 5,
     stock: 50,
     save_to_inventory: true,
   });
@@ -421,7 +419,8 @@ export default function BillingView({
   const cartQtyByProductId = useMemo(() => {
     const m = new Map();
     for (const item of cart) {
-      m.set(item.product_id, item.quantity);
+      const q = item.quantity;
+      m.set(item.product_id, q === '' || q === null || q === undefined ? 'Added' : q);
     }
     return m;
   }, [cart]);
@@ -438,158 +437,11 @@ export default function BillingView({
     return out;
   }, [indexedProducts, deferredSearchQuery, selectedCategory]);
 
-  // Selected Customer Object (for pending due badge & personalized history suggestions)
+  // Selected Customer Object (for pending due badge)
   const selectedCustomerObj = useMemo(() => {
     if (!selectedCustomerId) return null;
     return customers.find((c) => String(c.id) === String(selectedCustomerId)) || null;
   }, [customers, selectedCustomerId]);
-
-  // Smart Real-Time Billing Suggestions (0ms client-side using real sales history + stock)
-  const smartSuggestions = useMemo(() => {
-    const inStockProducts = products.filter((p) => Number(p.stock || 0) > 0);
-    if (inStockProducts.length === 0) return { heading: '', items: [] };
-
-    const cartNamesLower = new Set(cart.map((c) => (c.product_name || '').toLowerCase()));
-    const cartProductIds = new Set(cart.map((c) => c.product_id));
-
-    const pickBestBatch = (nameLower, fallbackId = null) => {
-      const matches = inStockByName.get(nameLower);
-      if (matches && matches.length > 0) {
-        const sorted = [...matches].sort((a, b) => a.expMs - b.expMs);
-        return sorted[0].product;
-      }
-      if (fallbackId) {
-        return inStockProducts.find((p) => Number(p.id) === Number(fallbackId)) || null;
-      }
-      return null;
-    };
-
-    // 1. Customer-Specific History Suggestions when a customer is selected
-    if (selectedCustomerObj && invoices.length > 0) {
-      const custNameLower = (selectedCustomerObj.name || '').toLowerCase();
-      const custPhone = (selectedCustomerObj.phone || '').trim();
-      const custInvs = invoices.filter(
-        (inv) =>
-          (inv.customer_id && Number(inv.customer_id) === Number(selectedCustomerObj.id)) ||
-          (custPhone && inv.customer_phone === custPhone) ||
-          (inv.customer_name && inv.customer_name.toLowerCase() === custNameLower)
-      );
-
-      if (custInvs.length > 0) {
-        const freq = new Map();
-        for (const inv of custInvs) {
-          for (const it of inv.items || []) {
-            const nm = (it.product_name || '').toLowerCase();
-            if (!nm || cartNamesLower.has(nm)) continue;
-            const prev = freq.get(nm) || { count: 0, lastRate: Number(it.unit_price || 0), productId: it.product_id };
-            prev.count += Number(it.quantity || 1);
-            freq.set(nm, prev);
-          }
-        }
-        const custSuggested = [];
-        for (const [nm, meta] of [...freq.entries()].sort((a, b) => b[1].count - a[1].count)) {
-          const prod = pickBestBatch(nm, meta.productId);
-          if (prod && !cartProductIds.has(prod.id)) {
-            custSuggested.push({
-              product: prod,
-              reason: `Bought before`,
-              lastRate: meta.lastRate,
-            });
-          }
-          if (custSuggested.length >= 6) break;
-        }
-        if (custSuggested.length > 0) {
-          return {
-            heading: `Previously Bought by ${selectedCustomerObj.name}`,
-            items: custSuggested,
-          };
-        }
-      }
-    }
-
-    // 2. Co-occurrence ("Frequently Billed Together") when cart has items
-    if (cart.length > 0 && invoices.length > 0) {
-      const coScore = new Map();
-      for (const inv of invoices) {
-        const invItems = inv.items || [];
-        const hasOverlap = invItems.some((it) =>
-          cartNamesLower.has((it.product_name || '').toLowerCase())
-        );
-        if (!hasOverlap) continue;
-        for (const it of invItems) {
-          const nm = (it.product_name || '').toLowerCase();
-          if (!nm || cartNamesLower.has(nm)) continue;
-          coScore.set(nm, (coScore.get(nm) || 0) + 1);
-        }
-      }
-      const paired = [];
-      for (const [nm] of [...coScore.entries()].sort((a, b) => b[1] - a[1])) {
-        const prod = pickBestBatch(nm);
-        if (prod && !cartProductIds.has(prod.id)) {
-          paired.push({ product: prod, reason: 'Often billed together' });
-        }
-        if (paired.length >= 6) break;
-      }
-      if (paired.length > 0) {
-        return { heading: 'Often Billed Together — Quick Add', items: paired };
-      }
-    }
-
-    // 3. Fast-Moving / Popular Medicines (from real sales frequency, fallback to highest-stock items)
-    const globalFreq = new Map();
-    for (const inv of invoices) {
-      for (const it of inv.items || []) {
-        const nm = (it.product_name || '').toLowerCase();
-        if (!nm || cartNamesLower.has(nm)) continue;
-        globalFreq.set(nm, (globalFreq.get(nm) || 0) + Number(it.quantity || 1));
-      }
-    }
-
-    const popular = [];
-    const usedIds = new Set();
-    for (const [nm] of [...globalFreq.entries()].sort((a, b) => b[1] - a[1])) {
-      const prod = pickBestBatch(nm);
-      if (prod && !cartProductIds.has(prod.id) && !usedIds.has(prod.id)) {
-        usedIds.add(prod.id);
-        popular.push({ product: prod, reason: 'Fast moving' });
-      }
-      if (popular.length >= 6) break;
-    }
-
-    // Fill remaining slots with same-category or top-stocked medicines so suggestions are always helpful
-    if (popular.length < 5) {
-      const cartCategories = new Set(
-        cart
-          .map((c) => products.find((p) => p.id === c.product_id)?.category)
-          .filter(Boolean)
-      );
-      const candidates = [...inStockProducts].sort((a, b) => {
-        const aCat = cartCategories.has(a.category) ? 1 : 0;
-        const bCat = cartCategories.has(b.category) ? 1 : 0;
-        if (aCat !== bCat) return bCat - aCat;
-        return Number(b.stock || 0) - Number(a.stock || 0);
-      });
-      for (const p of candidates) {
-        if (
-          !cartProductIds.has(p.id) &&
-          !cartNamesLower.has((p.name || '').toLowerCase()) &&
-          !usedIds.has(p.id)
-        ) {
-          usedIds.add(p.id);
-          popular.push({
-            product: p,
-            reason: cartCategories.has(p.category) ? `Same category (${p.category})` : 'In stock',
-          });
-        }
-        if (popular.length >= 6) break;
-      }
-    }
-
-    return {
-      heading: cart.length > 0 ? 'Suggested Medicines — Quick Add' : 'Quick-Add Suggestions (Fast Moving)',
-      items: popular,
-    };
-  }, [products, invoices, selectedCustomerObj, cart, inStockByName]);
 
   // Live Rate & Margin Guardrails for current bill items
   const liveBillHints = useMemo(() => {
@@ -598,12 +450,12 @@ export default function BillingView({
       const rate = Number(item.unit_price || 0);
       const mrp = Number(item.mrp || 0);
       const purch = Number(item.purchase_price || 0);
-      if (mrp > 0 && rate > mrp) {
+      if (rate > 0 && mrp > 0 && rate > mrp) {
         hints.push({
           type: 'error',
           text: `"${item.product_name}" rate (${formatCurrency(rate, symbol)}) is higher than MRP (${formatCurrency(mrp, symbol)}).`,
         });
-      } else if (!isWorker && purch > 0 && rate < purch) {
+      } else if (!isWorker && rate > 0 && purch > 0 && rate < purch) {
         hints.push({
           type: 'warn',
           text: `"${item.product_name}" rate (${formatCurrency(rate, symbol)}) is below Purchase Cost (${formatCurrency(purch, symbol)}).`,
@@ -713,8 +565,9 @@ export default function BillingView({
     setCart((prev) => {
       const existingIndex = prev.findIndex((item) => item.product_id === product.id);
       if (existingIndex > -1) {
-        const currentQty = prev[existingIndex].quantity;
-        if (currentQty + 1 > availStock) {
+        const currentQty = parseInt(prev[existingIndex].quantity, 10) || 0;
+        const nextQty = currentQty + 1;
+        if (nextQty > availStock) {
           setError(
             `Cannot add more of "${product.name}" (Batch: ${product.batch_number}). Max available in this batch: ${availStock}.`
           );
@@ -723,19 +576,14 @@ export default function BillingView({
         const updated = [...prev];
         updated[existingIndex] = {
           ...updated[existingIndex],
-          quantity: currentQty + 1,
+          quantity: String(nextQty),
         };
         return updated;
       }
 
       const ptsVal = Number(product.purchase_price || 0);
       const ptrVal = Number(product.selling_price || 0);
-      const unitPriceVal =
-        preferredRate && Number(preferredRate) > 0
-          ? Number(preferredRate)
-          : ptrVal > 0
-          ? ptrVal
-          : ptsVal;
+      const mrpVal = Number(product.mrp || ptrVal || ptsVal || 0);
 
       return [
         ...prev,
@@ -750,14 +598,17 @@ export default function BillingView({
           expiry_date: product.expiry_date,
           pack_size: product.pack_size || '',
           available_stock: availStock,
-          quantity: 1,
-          free_quantity: 0,
-          purchase_price: ptsVal,
-          ptr: ptrVal,
-          mrp: Number(product.mrp || ptrVal || ptsVal),
-          unit_price: unitPriceVal,
-          item_discount_percent: 0,
-          gst_percentage: Number(product.gst_percentage ?? settings?.default_gst_rate ?? 12),
+          quantity: '',
+          free_quantity: '',
+          purchase_price: '',
+          ptr: '',
+          mrp: '',
+          unit_price: preferredRate && Number(preferredRate) > 0 ? String(Number(preferredRate)) : '',
+          item_discount_percent: '',
+          gst_percentage: 5,
+          ref_pts: ptsVal,
+          ref_ptr: ptrVal,
+          ref_mrp: mrpVal,
         },
       ];
     });
@@ -792,7 +643,7 @@ export default function BillingView({
             purchase_price: purchPrice,
             selling_price: sellPrice,
             mrp: mrpVal,
-            gst_percentage: parseFloat(manualItem.gst_percentage || 12),
+            gst_percentage: parseFloat(manualItem.gst_percentage || 5),
             stock: stockQty,
             min_stock_level: 20,
           }),
@@ -818,13 +669,17 @@ export default function BillingView({
         expiry_date: manualItem.expiry_date || '2028-12-31',
         pack_size: '10 Tabs',
         available_stock: createdBatch ? Number(createdBatch.stock) : 9999,
-        quantity: qty,
-        purchase_price: purchPrice,
-        ptr: sellPrice,
-        mrp: mrpVal,
-        unit_price: sellPrice,
-        item_discount_percent: parseFloat(manualItem.item_discount_percent || 0),
-        gst_percentage: parseFloat(manualItem.gst_percentage || 12),
+        quantity: manualItem.quantity ? String(qty) : '',
+        free_quantity: '',
+        purchase_price: manualItem.purchase_price !== '' ? String(purchPrice) : '',
+        ptr: manualItem.selling_price !== '' ? String(sellPrice) : '',
+        mrp: manualItem.mrp !== '' ? String(mrpVal) : '',
+        unit_price: manualItem.selling_price !== '' ? String(sellPrice) : '',
+        item_discount_percent: manualItem.item_discount_percent !== '' ? String(manualItem.item_discount_percent) : '',
+        gst_percentage: parseFloat(manualItem.gst_percentage || 5),
+        ref_pts: purchPrice,
+        ref_ptr: sellPrice,
+        ref_mrp: mrpVal,
       },
     ]);
 
@@ -837,12 +692,37 @@ export default function BillingView({
       purchase_price: '',
       selling_price: '',
       mrp: '',
-      item_discount_percent: 0,
-      gst_percentage: 12,
+      item_discount_percent: '',
+      gst_percentage: 5,
       stock: 50,
       save_to_inventory: true,
     });
     setShowManualEntry(false);
+  };
+
+  const sanitizeIntInput = (raw) => {
+    const str = String(raw ?? '').trim();
+    if (str === '') return '';
+    const digits = str.replace(/[^\d]/g, '');
+    if (digits === '') return '';
+    return digits.replace(/^0+(?=\d)/, '');
+  };
+
+  const sanitizeDecimalInput = (raw, maxVal = null) => {
+    const str = String(raw ?? '').trim();
+    if (str === '') return '';
+    let cleaned = str.replace(/[^\d.]/g, '');
+    const firstDot = cleaned.indexOf('.');
+    if (firstDot !== -1) {
+      cleaned = cleaned.slice(0, firstDot + 1) + cleaned.slice(firstDot + 1).replace(/\./g, '');
+    }
+    if (cleaned === '') return '';
+    cleaned = cleaned.replace(/^0+(?=\d)/, '');
+    if (maxVal !== null) {
+      const num = parseFloat(cleaned);
+      if (!isNaN(num) && num > maxVal) return String(maxVal);
+    }
+    return cleaned;
   };
 
   const updateCartItem = (rowUid, field, value) => {
@@ -851,34 +731,28 @@ export default function BillingView({
       prev.map((item) => {
         if (item.row_uid !== rowUid) return item;
         if (field === 'quantity') {
-          const val = parseInt(value, 10);
-          if (isNaN(val) || val < 1) return { ...item, quantity: 1 };
+          const cleaned = sanitizeIntInput(value);
+          if (cleaned === '') return { ...item, quantity: '' };
+          const val = parseInt(cleaned, 10);
           if (val > item.available_stock) {
             setError(
               `Only ${item.available_stock} units of "${item.product_name}" (Batch: ${item.batch_number}) are available.`
             );
-            return { ...item, quantity: item.available_stock };
+            return { ...item, quantity: String(item.available_stock) };
           }
-          return { ...item, quantity: val };
+          return { ...item, quantity: cleaned };
         }
         if (field === 'free_quantity') {
-          const val = parseInt(value, 10);
-          return { ...item, free_quantity: isNaN(val) || val < 0 ? 0 : val };
+          return { ...item, free_quantity: sanitizeIntInput(value) };
         }
         if (field === 'unit_price' || field === 'mrp' || field === 'purchase_price' || field === 'ptr') {
-          const val = parseFloat(value);
-          return { ...item, [field]: isNaN(val) || val < 0 ? 0 : val };
+          return { ...item, [field]: sanitizeDecimalInput(value) };
         }
         if (field === 'item_discount_percent') {
-          const val = parseFloat(value);
-          return {
-            ...item,
-            item_discount_percent: isNaN(val) ? 0 : Math.max(0, Math.min(100, val)),
-          };
+          return { ...item, item_discount_percent: sanitizeDecimalInput(value, 100) };
         }
         if (field === 'gst_percentage') {
-          const val = parseFloat(value);
-          return { ...item, gst_percentage: isNaN(val) || val < 0 ? 0 : val };
+          return { ...item, gst_percentage: sanitizeDecimalInput(value, 28) };
         }
         return { ...item, [field]: value };
       })
@@ -1030,14 +904,16 @@ export default function BillingView({
     let totalItemTax = 0;
 
     const computedItems = cart.map((item) => {
-      const qty = Number(item.quantity || 1);
-      const unitPrice = Number(item.unit_price || 0);
-      const itemDiscPct = Number(item.item_discount_percent || 0);
+      const qty = Math.max(0, Number(item.quantity || 0));
+      const unitPrice = Math.max(0, Number(item.unit_price || 0));
+      const itemDiscPct = Math.max(0, Math.min(100, Number(item.item_discount_percent || 0)));
       const gross = unitPrice * qty;
       const itemDiscAmt = +(gross * (itemDiscPct / 100)).toFixed(2);
       const afterItemDisc = +(gross - itemDiscAmt).toFixed(2);
 
-      const gstPct = enableGst ? Number(item.gst_percentage || 0) : 0;
+      const gstPct = enableGst
+        ? Math.max(0, Number(item.gst_percentage === '' || item.gst_percentage == null ? 0 : item.gst_percentage))
+        : 0;
       let taxable = afterItemDisc;
       let gstAmt = 0;
       let lineTotal = afterItemDisc;
@@ -1151,6 +1027,29 @@ export default function BillingView({
       return;
     }
 
+    const missingQtyItem = cart.find((it) => (parseInt(it.quantity, 10) || 0) < 1);
+    if (missingQtyItem) {
+      setError(
+        `Please enter Qty (at least 1) for "${missingQtyItem.product_name}" before saving the invoice.`
+      );
+      return;
+    }
+
+    const normalizedItems = cart.map((it) => ({
+      ...it,
+      quantity: Math.max(1, parseInt(it.quantity, 10) || 1),
+      free_quantity: Math.max(0, parseInt(it.free_quantity, 10) || 0),
+      purchase_price: Math.max(0, parseFloat(it.purchase_price || 0) || 0),
+      ptr: Math.max(0, parseFloat(it.ptr || 0) || 0),
+      mrp: Math.max(0, parseFloat(it.mrp || 0) || 0),
+      unit_price: Math.max(0, parseFloat(it.unit_price || 0) || 0),
+      item_discount_percent: Math.max(0, Math.min(100, parseFloat(it.item_discount_percent || 0) || 0)),
+      gst_percentage:
+        it.gst_percentage === '' || it.gst_percentage === null || it.gst_percentage === undefined
+          ? 5
+          : Math.max(0, parseFloat(it.gst_percentage) || 0),
+    }));
+
     setSubmitting(true);
     try {
       const clientInvoiceUid = `inv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -1167,7 +1066,7 @@ export default function BillingView({
           customer_gstin: customerGstin,
           customer_dl: customerDl,
           doctor_name: doctorName,
-          items: cart,
+          items: normalizedItems,
           discount_type: discountType,
           discount_value: parseFloat(discountValue || 0),
           enable_gst: enableGst,
@@ -1219,474 +1118,6 @@ export default function BillingView({
           : 'space-y-4 w-full'
       }
     >
-      {/* FULL-WIDTH TOP MEDICINE SEARCH & MULTI-BATCH SELECTOR */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
-        <div className="p-3 sm:p-4 bg-slate-50/70 space-y-3">
-          <div className="flex flex-col lg:flex-row lg:items-center gap-2.5">
-            <div className="flex items-center gap-2 shrink-0">
-              <Layers className="w-4 h-4 text-sky-600 shrink-0" />
-              <span className="text-xs sm:text-sm font-bold text-slate-900">
-                Add Medicine ({filteredProducts.length})
-              </span>
-            </div>
-
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && searchQuery.trim()) {
-                    e.preventDefault();
-                    const topMatch = filteredProducts.find((p) => Number(p.stock) > 0);
-                    if (topMatch) {
-                      addProductBatchToBill(topMatch);
-                      setSearchQuery('');
-                    }
-                  }
-                }}
-                placeholder="Type medicine name, batch, or SKU — see PTS / PTR / MRP & press Enter to add..."
-                className="w-full pl-10 pr-8 py-2 text-xs sm:text-sm bg-white rounded-xl border border-slate-300 focus:border-sky-600 focus:ring-2 focus:ring-sky-100 outline-none"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                  title="Clear search"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setShowMedicineCatalog((prev) => !prev)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
-                  showMedicineCatalog
-                    ? 'bg-sky-600 text-white border-sky-600'
-                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                }`}
-              >
-                {showMedicineCatalog ? (
-                  <ChevronUp className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                )}
-                <span>{showMedicineCatalog ? 'Hide Catalog' : 'Browse All'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowBillScanner(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-700 hover:to-sky-700 text-white text-xs font-bold transition cursor-pointer"
-                title="Scan Bill Image & Inward Batches"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                <span>Scan Bill</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowManualEntry(!showManualEntry)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{showManualEntry ? 'Close Manual' : 'Manual'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsFullScreen((prev) => !prev)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
-                  isFullScreen
-                    ? 'bg-slate-900 text-white border-slate-900 hover:bg-slate-800'
-                    : 'bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100'
-                }`}
-                title={isFullScreen ? 'Exit Full Screen (Esc)' : 'Expand Billing to Full Screen'}
-              >
-                {isFullScreen ? (
-                  <>
-                    <Minimize2 className="w-3.5 h-3.5" />
-                    <span>Exit Full Screen</span>
-                  </>
-                ) : (
-                  <>
-                    <Maximize2 className="w-3.5 h-3.5" />
-                    <span>Full Screen</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-
-          {/* Category Filter Strip (visible when browsing or searching) */}
-          {showSearchResultsGrid && (
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-              {categories.map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setSelectedCategory(cat)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium shrink-0 transition cursor-pointer ${
-                    selectedCategory === cat
-                      ? 'bg-sky-600 text-white'
-                      : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
-                  }`}
-                >
-                  {cat}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {/* Manual Medicine / New Batch Entry Form */}
-          {showManualEntry && (
-            <form
-              onSubmit={handleAddManualItem}
-              className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5 text-xs"
-            >
-              <div className="font-bold text-emerald-900">
-                Manually Type Medicine & Batch Details
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                <input
-                  type="text"
-                  required
-                  value={manualItem.name}
-                  onChange={(e) => setManualItem({ ...manualItem, name: e.target.value })}
-                  placeholder="Medicine Name *"
-                  className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none font-semibold"
-                />
-                <input
-                  type="text"
-                  required
-                  value={manualItem.batch_number}
-                  onChange={(e) => setManualItem({ ...manualItem, batch_number: e.target.value })}
-                  placeholder="Batch Number *"
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none font-mono"
-                />
-                <input
-                  type="text"
-                  required
-                  value={manualItem.expiry_date}
-                  onChange={(e) => setManualItem({ ...manualItem, expiry_date: e.target.value })}
-                  placeholder="Expiry YYYY-MM-DD *"
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
-                <div>
-                  <label className="block text-[10px] font-semibold text-slate-600">PTS / Purchase ({symbol})</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={manualItem.purchase_price}
-                    onChange={(e) =>
-                      setManualItem({ ...manualItem, purchase_price: e.target.value })
-                    }
-                    placeholder="PTS"
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold text-emerald-800">
-                    PTR / Selling ({symbol}) *
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    required
-                    value={manualItem.selling_price}
-                    onChange={(e) =>
-                      setManualItem({ ...manualItem, selling_price: e.target.value })
-                    }
-                    placeholder="PTR"
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-400 bg-white font-bold outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-semibold text-slate-600">MRP ({symbol})</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={manualItem.mrp}
-                    onChange={(e) => setManualItem({ ...manualItem, mrp: e.target.value })}
-                    placeholder="MRP"
-                    className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold text-sky-800">Bill Qty *</label>
-                  <input
-                    type="number"
-                    min="1"
-                    required
-                    value={manualItem.quantity}
-                    onChange={(e) => setManualItem({ ...manualItem, quantity: e.target.value })}
-                    className="w-full px-2 py-1.5 rounded-lg border border-sky-400 bg-white font-bold outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-slate-500">Disc %</label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    value={manualItem.item_discount_percent}
-                    onChange={(e) =>
-                      setManualItem({ ...manualItem, item_discount_percent: e.target.value })
-                    }
-                    className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-slate-500">Batch Stock</label>
-                  <input
-                    type="number"
-                    min="1"
-                    value={manualItem.stock}
-                    onChange={(e) => setManualItem({ ...manualItem, stock: e.target.value })}
-                    className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between pt-1">
-                <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={manualItem.save_to_inventory}
-                    onChange={(e) =>
-                      setManualItem({ ...manualItem, save_to_inventory: e.target.checked })
-                    }
-                  />
-                  Also save as new batch in Inventory
-                </label>
-                <button
-                  type="submit"
-                  className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
-                >
-                  + Add to Bill
-                </button>
-              </div>
-            </form>
-          )}
-        </div>
-
-        {/* Full-Width Multi-Column Search Results / Catalog Grid (Shows Old/New Stock, Previously Billed & PTS/PTR/MRP!) */}
-        {showSearchResultsGrid && (
-          <div className="border-t border-slate-200 max-h-[420px] overflow-y-auto p-2.5 bg-white space-y-3">
-            {/* Medicine Code Stock & Previous Billing Intelligence Panel */}
-            {medicineCodeInsight && (
-              <div className="rounded-xl border border-indigo-200 bg-gradient-to-br from-indigo-50/60 via-white to-sky-50/60 p-3 space-y-2.5 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <Package className="w-4 h-4 text-indigo-600 shrink-0" />
-                    <span className="font-extrabold text-slate-900 text-xs sm:text-sm">
-                      {medicineCodeInsight.title}
-                    </span>
-                    {medicineCodeInsight.codes && (
-                      <span className="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 font-mono text-[10px] font-bold">
-                        Code: {medicineCodeInsight.codes}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                    <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 border border-amber-200 font-bold">
-                      Old Stock: {medicineCodeInsight.oldStockQty}
-                    </span>
-                    <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-900 border border-emerald-200 font-bold">
-                      New Stock: {medicineCodeInsight.newStockQty}
-                    </span>
-                    <span className="px-2.5 py-1 rounded-lg bg-sky-100 text-sky-900 border border-sky-200 font-bold">
-                      Total Stock: {medicineCodeInsight.totalStockQty}
-                    </span>
-                    <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 border border-slate-200 font-bold">
-                      Billed Before: {medicineCodeInsight.totalPreviouslyBilledQty} units ({medicineCodeInsight.totalPreviouslyBilledCount} bill{medicineCodeInsight.totalPreviouslyBilledCount === 1 ? '' : 's'})
-                    </span>
-                  </div>
-                </div>
-
-                {/* Previously Billed History for This Medicine */}
-                <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
-                  <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                      <History className="w-3.5 h-3.5 text-sky-600" />
-                      Previously Billed History ({medicineCodeInsight.totalPreviouslyBilledCount})
-                    </span>
-                    {medicineCodeInsight.lastBilledRate !== null && (
-                      <span className="text-[11px] font-bold text-emerald-700">
-                        Last Billed Rate: {formatCurrency(medicineCodeInsight.lastBilledRate, symbol)}
-                      </span>
-                    )}
-                  </div>
-                  {medicineCodeInsight.previouslyBilled.length === 0 ? (
-                    <div className="px-3 py-2.5 text-[11px] text-slate-400">
-                      This medicine has not been billed in recent invoices yet.
-                    </div>
-                  ) : (
-                    <div className="overflow-x-auto max-h-36 overflow-y-auto">
-                      <table className="w-full text-[11px] text-left">
-                        <thead className="bg-slate-50/80 text-slate-500 border-b border-slate-200">
-                          <tr>
-                            <th className="py-1.5 px-2.5 font-semibold">Invoice No</th>
-                            <th className="py-1.5 px-2 font-semibold">Date</th>
-                            <th className="py-1.5 px-2 font-semibold">Customer</th>
-                            <th className="py-1.5 px-2 font-semibold">Batch</th>
-                            <th className="py-1.5 px-2 font-semibold text-center">Qty</th>
-                            <th className="py-1.5 px-2 font-semibold text-right">Billed Rate</th>
-                            <th className="py-1.5 px-2.5 font-semibold text-right">Line Total</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {medicineCodeInsight.previouslyBilled.map((b, i) => (
-                            <tr key={`${b.invoiceId}-${i}`} className="hover:bg-slate-50">
-                              <td className="py-1.5 px-2.5 font-bold text-sky-700">
-                                {b.invoiceNumber}
-                              </td>
-                              <td className="py-1.5 px-2 text-slate-600 whitespace-nowrap">
-                                {formatDateShort(b.date)}
-                              </td>
-                              <td className="py-1.5 px-2 font-semibold text-slate-800 max-w-[180px] truncate">
-                                {b.customerName}
-                              </td>
-                              <td className="py-1.5 px-2 font-mono text-slate-700">
-                                {b.batchNumber}
-                              </td>
-                              <td className="py-1.5 px-2 text-center font-bold text-slate-900">
-                                {b.quantity}
-                                {b.freeQty > 0 ? ` (+${b.freeQty})` : ''}
-                              </td>
-                              <td className="py-1.5 px-2 text-right font-bold text-emerald-700">
-                                {formatCurrency(b.unitPrice, symbol)}
-                              </td>
-                              <td className="py-1.5 px-2.5 text-right font-semibold text-slate-800">
-                                {formatCurrency(b.lineTotal, symbol)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {filteredProducts.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-400">
-                No medicine batches match &quot;{searchQuery}&quot;. Click &quot;+ Manual&quot; above to enter it directly.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
-                {filteredProducts.map((product) => {
-                  const outOfStock = Number(product.stock) <= 0;
-                  const lowStock =
-                    Number(product.stock) > 0 &&
-                    Number(product.stock) <= Number(product.min_stock_level);
-                  const inCartQty = cartQtyByProductId.get(product.id);
-                  const isBestBatch = bestBatchIds.has(product.id);
-                  const isExpSoon = expiringSoonIds.has(product.id);
-                  const stockAgeTag = medicineCodeInsight?.batchTagMap?.get(product.id) || null;
-
-                  return (
-                    <div
-                      key={product.id}
-                      onClick={() => addProductBatchToBill(product)}
-                      className={`p-2.5 rounded-xl border flex items-center justify-between gap-2.5 transition ${
-                        outOfStock
-                          ? 'opacity-65 bg-slate-50 border-slate-200 hover:bg-amber-50/40 cursor-pointer'
-                          : 'bg-white border-slate-200 hover:border-sky-400 hover:bg-sky-50/50 cursor-pointer'
-                      }`}
-                    >
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-bold text-xs sm:text-sm text-slate-900 truncate">
-                            {product.name}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 font-mono text-[10px] font-bold">
-                            {product.batch_number}
-                          </span>
-                          {stockAgeTag === 'OLD STOCK' && (
-                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-bold">
-                              OLD STOCK
-                            </span>
-                          )}
-                          {stockAgeTag === 'NEW STOCK' && (
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-200 text-[10px] font-bold">
-                              NEW STOCK
-                            </span>
-                          )}
-                          {isBestBatch && (
-                            <span
-                              className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold"
-                              title="Earliest non-expired batch (FEFO recommended)"
-                            >
-                              Best Batch
-                            </span>
-                          )}
-                          {isExpSoon && (
-                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
-                              Exp Soon
-                            </span>
-                          )}
-                          {inCartQty && (
-                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800">
-                              In Bill: {inCartQty}
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                          {!isWorker && (
-                            <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold">
-                              PTS: {formatCurrency(product.purchase_price, symbol)}
-                            </span>
-                          )}
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
-                            PTR: {formatCurrency(product.selling_price, symbol)}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-semibold">
-                            MRP: {formatCurrency(product.mrp, symbol)}
-                          </span>
-                        </div>
-                        <div className="text-[10px] text-slate-500 flex flex-wrap gap-x-2.5">
-                          <span>Exp: {product.expiry_date}</span>
-                          <span
-                            className={`font-bold ${
-                              outOfStock
-                                ? 'text-red-600'
-                                : lowStock
-                                ? 'text-amber-600'
-                                : 'text-emerald-600'
-                            }`}
-                          >
-                            {outOfStock ? 'Out of Stock' : `Stock: ${product.stock}`}
-                          </span>
-                          <span>Code: {product.sku}</span>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        disabled={outOfStock}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          addProductBatchToBill(product);
-                        }}
-                        className="w-8 h-8 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:bg-slate-300 text-white flex items-center justify-center shadow-2xs transition shrink-0 cursor-pointer"
-                      >
-                        <Plus className="w-4 h-4" />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
       {/* FULL-WIDTH ACTIVE POS BILL & CHECKOUT */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden flex flex-col">
         {/* Bill Header */}
@@ -2182,43 +1613,452 @@ export default function BillingView({
             </div>
           )}
 
-          {/* Smart Real-Time Billing Suggestions Strip */}
-          {smartSuggestions.items.length > 0 && (
-            <div className="rounded-xl border border-sky-200/80 bg-gradient-to-r from-sky-50/70 to-indigo-50/40 p-3 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-bold text-sky-900 uppercase tracking-wider flex items-center gap-1.5">
-                  <Lightbulb className="w-3.5 h-3.5 text-amber-500" />
-                  {smartSuggestions.heading}
-                </span>
-                <span className="text-[10px] text-sky-700 font-medium flex items-center gap-1">
-                  <Zap className="w-3 h-3" />
-                  1-Click Add
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {smartSuggestions.items.map(({ product, lastRate }) => (
+          {/* MEDICINE SEARCH BAR & MULTI-BATCH SELECTOR (Right Above Line Items Table) */}
+          <div className="rounded-xl border border-sky-200/90 bg-slate-50/80 overflow-hidden">
+            <div className="p-3 sm:p-3.5 space-y-2.5">
+              <div className="flex flex-col lg:flex-row lg:items-center gap-2.5">
+                <div className="flex items-center gap-2 shrink-0">
+                  <Layers className="w-4 h-4 text-sky-600 shrink-0" />
+                  <span className="text-xs sm:text-sm font-bold text-slate-900">
+                    Search Medicine ({filteredProducts.length})
+                  </span>
+                </div>
+
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && searchQuery.trim()) {
+                        e.preventDefault();
+                        const topMatch = filteredProducts.find((p) => Number(p.stock) > 0);
+                        if (topMatch) {
+                          addProductBatchToBill(topMatch);
+                          setSearchQuery('');
+                        }
+                      }
+                    }}
+                    placeholder="Type medicine name, code (SKU), or batch — see Old/New Stock & press Enter to add..."
+                    className="w-full pl-10 pr-8 py-2 text-xs sm:text-sm bg-white rounded-xl border border-slate-300 focus:border-sky-600 focus:ring-2 focus:ring-sky-100 outline-none"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      title="Clear search"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                   <button
-                    key={product.id}
                     type="button"
-                    onClick={() => addProductBatchToBill(product, lastRate || null)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-sky-600 hover:text-white border border-sky-200 text-slate-800 text-[11px] font-semibold shadow-2xs transition cursor-pointer group"
-                    title={`Batch: ${product.batch_number} • Exp: ${product.expiry_date} • Stock: ${product.stock}`}
+                    onClick={() => setShowMedicineCatalog((prev) => !prev)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                      showMedicineCatalog
+                        ? 'bg-sky-600 text-white border-sky-600'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                    }`}
                   >
-                    <Plus className="w-3 h-3 text-sky-600 group-hover:text-white shrink-0" />
-                    <span className="font-bold">{product.name}</span>
-                    <span className="text-[10px] text-slate-500 group-hover:text-sky-100">
-                      {Number(lastRate || product.selling_price || 0) > 0
-                        ? `PTR ${formatCurrency(lastRate || product.selling_price, symbol)}`
-                        : Number(product.purchase_price || 0) > 0
-                        ? `PTS ${formatCurrency(product.purchase_price, symbol)}`
-                        : `MRP ${formatCurrency(product.mrp, symbol)}`}{' '}
-                      • Qty {product.stock}
-                    </span>
+                    {showMedicineCatalog ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                    <span>{showMedicineCatalog ? 'Hide Catalog' : 'Browse All'}</span>
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => setShowBillScanner(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-700 hover:to-sky-700 text-white text-xs font-bold transition cursor-pointer"
+                    title="Scan Bill Image & Inward Batches"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                    <span>Scan Bill</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowManualEntry(!showManualEntry)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{showManualEntry ? 'Close Manual' : 'Manual'}</span>
+                  </button>
+                </div>
               </div>
+
+              {/* Category Filter Strip (visible when browsing or searching) */}
+              {showSearchResultsGrid && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  {categories.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setSelectedCategory(cat)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium shrink-0 transition cursor-pointer ${
+                        selectedCategory === cat
+                          ? 'bg-sky-600 text-white'
+                          : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Manual Medicine / New Batch Entry Form */}
+              {showManualEntry && (
+                <form
+                  onSubmit={handleAddManualItem}
+                  className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5 text-xs"
+                >
+                  <div className="font-bold text-emerald-900">
+                    Manually Type Medicine & Batch Details
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={manualItem.name}
+                      onChange={(e) => setManualItem({ ...manualItem, name: e.target.value })}
+                      placeholder="Medicine Name *"
+                      className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none font-semibold"
+                    />
+                    <input
+                      type="text"
+                      required
+                      value={manualItem.batch_number}
+                      onChange={(e) => setManualItem({ ...manualItem, batch_number: e.target.value })}
+                      placeholder="Batch Number *"
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none font-mono"
+                    />
+                    <input
+                      type="text"
+                      required
+                      value={manualItem.expiry_date}
+                      onChange={(e) => setManualItem({ ...manualItem, expiry_date: e.target.value })}
+                      placeholder="Expiry YYYY-MM-DD *"
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-600">PTS / Purchase ({symbol})</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={manualItem.purchase_price}
+                        onChange={(e) =>
+                          setManualItem({ ...manualItem, purchase_price: e.target.value })
+                        }
+                        placeholder="PTS"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-emerald-800">
+                        PTR / Selling ({symbol}) *
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        required
+                        value={manualItem.selling_price}
+                        onChange={(e) =>
+                          setManualItem({ ...manualItem, selling_price: e.target.value })
+                        }
+                        placeholder="PTR"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-400 bg-white font-bold outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-600">MRP ({symbol})</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={manualItem.mrp}
+                        onChange={(e) => setManualItem({ ...manualItem, mrp: e.target.value })}
+                        placeholder="MRP"
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-sky-800">Bill Qty *</label>
+                      <input
+                        type="number"
+                        min="1"
+                        required
+                        value={manualItem.quantity}
+                        onChange={(e) => setManualItem({ ...manualItem, quantity: e.target.value })}
+                        className="w-full px-2 py-1.5 rounded-lg border border-sky-400 bg-white font-bold outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-500">Disc %</label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={manualItem.item_discount_percent}
+                        onChange={(e) =>
+                          setManualItem({ ...manualItem, item_discount_percent: e.target.value })
+                        }
+                        placeholder="0"
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-500">Batch Stock</label>
+                      <input
+                        type="number"
+                        min="1"
+                        value={manualItem.stock}
+                        onChange={(e) => setManualItem({ ...manualItem, stock: e.target.value })}
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-1">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={manualItem.save_to_inventory}
+                        onChange={(e) =>
+                          setManualItem({ ...manualItem, save_to_inventory: e.target.checked })
+                        }
+                      />
+                      Also save as new batch in Inventory (5% GST)
+                    </label>
+                    <button
+                      type="submit"
+                      className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                    >
+                      + Add to Bill
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
-          )}
+
+            {/* Full-Width Multi-Column Search Results / Catalog Grid (Shows Old/New Stock, Previously Billed & PTS/PTR/MRP!) */}
+            {showSearchResultsGrid && (
+              <div className="border-t border-slate-200 max-h-[420px] overflow-y-auto p-2.5 bg-white space-y-3">
+                {/* Medicine Code Stock & Previous Billing Intelligence Panel */}
+                {medicineCodeInsight && (
+                  <div className="rounded-xl border border-indigo-200 bg-gradient-to-br from-indigo-50/60 via-white to-sky-50/60 p-3 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <Package className="w-4 h-4 text-indigo-600 shrink-0" />
+                        <span className="font-extrabold text-slate-900 text-xs sm:text-sm">
+                          {medicineCodeInsight.title}
+                        </span>
+                        {medicineCodeInsight.codes && (
+                          <span className="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 font-mono text-[10px] font-bold">
+                            Code: {medicineCodeInsight.codes}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 border border-amber-200 font-bold">
+                          Old Stock: {medicineCodeInsight.oldStockQty}
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-900 border border-emerald-200 font-bold">
+                          New Stock: {medicineCodeInsight.newStockQty}
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-sky-100 text-sky-900 border border-sky-200 font-bold">
+                          Total Stock: {medicineCodeInsight.totalStockQty}
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 border border-slate-200 font-bold">
+                          Billed Before: {medicineCodeInsight.totalPreviouslyBilledQty} units ({medicineCodeInsight.totalPreviouslyBilledCount} bill{medicineCodeInsight.totalPreviouslyBilledCount === 1 ? '' : 's'})
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Previously Billed History for This Medicine */}
+                    <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                      <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                          <History className="w-3.5 h-3.5 text-sky-600" />
+                          Previously Billed History ({medicineCodeInsight.totalPreviouslyBilledCount})
+                        </span>
+                        {medicineCodeInsight.lastBilledRate !== null && (
+                          <span className="text-[11px] font-bold text-emerald-700">
+                            Last Billed Rate: {formatCurrency(medicineCodeInsight.lastBilledRate, symbol)}
+                          </span>
+                        )}
+                      </div>
+                      {medicineCodeInsight.previouslyBilled.length === 0 ? (
+                        <div className="px-3 py-2.5 text-[11px] text-slate-400">
+                          This medicine has not been billed in recent invoices yet.
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto max-h-36 overflow-y-auto">
+                          <table className="w-full text-[11px] text-left">
+                            <thead className="bg-slate-50/80 text-slate-500 border-b border-slate-200">
+                              <tr>
+                                <th className="py-1.5 px-2.5 font-semibold">Invoice No</th>
+                                <th className="py-1.5 px-2 font-semibold">Date</th>
+                                <th className="py-1.5 px-2 font-semibold">Customer</th>
+                                <th className="py-1.5 px-2 font-semibold">Batch</th>
+                                <th className="py-1.5 px-2 font-semibold text-center">Qty</th>
+                                <th className="py-1.5 px-2 font-semibold text-right">Billed Rate</th>
+                                <th className="py-1.5 px-2.5 font-semibold text-right">Line Total</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {medicineCodeInsight.previouslyBilled.map((b, i) => (
+                                <tr key={`${b.invoiceId}-${i}`} className="hover:bg-slate-50">
+                                  <td className="py-1.5 px-2.5 font-bold text-sky-700">
+                                    {b.invoiceNumber}
+                                  </td>
+                                  <td className="py-1.5 px-2 text-slate-600 whitespace-nowrap">
+                                    {formatDateShort(b.date)}
+                                  </td>
+                                  <td className="py-1.5 px-2 font-semibold text-slate-800 max-w-[180px] truncate">
+                                    {b.customerName}
+                                  </td>
+                                  <td className="py-1.5 px-2 font-mono text-slate-700">
+                                    {b.batchNumber}
+                                  </td>
+                                  <td className="py-1.5 px-2 text-center font-bold text-slate-900">
+                                    {b.quantity}
+                                    {b.freeQty > 0 ? ` (+${b.freeQty})` : ''}
+                                  </td>
+                                  <td className="py-1.5 px-2 text-right font-bold text-emerald-700">
+                                    {formatCurrency(b.unitPrice, symbol)}
+                                  </td>
+                                  <td className="py-1.5 px-2.5 text-right font-semibold text-slate-800">
+                                    {formatCurrency(b.lineTotal, symbol)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {filteredProducts.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-400">
+                    No medicine batches match &quot;{searchQuery}&quot;. Click &quot;+ Manual&quot; above to enter it directly.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+                    {filteredProducts.map((product) => {
+                      const outOfStock = Number(product.stock) <= 0;
+                      const lowStock =
+                        Number(product.stock) > 0 &&
+                        Number(product.stock) <= Number(product.min_stock_level);
+                      const inCartQty = cartQtyByProductId.get(product.id);
+                      const isBestBatch = bestBatchIds.has(product.id);
+                      const isExpSoon = expiringSoonIds.has(product.id);
+                      const stockAgeTag = medicineCodeInsight?.batchTagMap?.get(product.id) || null;
+
+                      return (
+                        <div
+                          key={product.id}
+                          onClick={() => addProductBatchToBill(product)}
+                          className={`p-2.5 rounded-xl border flex items-center justify-between gap-2.5 transition ${
+                            outOfStock
+                              ? 'opacity-65 bg-slate-50 border-slate-200 hover:bg-amber-50/40 cursor-pointer'
+                              : 'bg-white border-slate-200 hover:border-sky-400 hover:bg-sky-50/50 cursor-pointer'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-bold text-xs sm:text-sm text-slate-900 truncate">
+                                {product.name}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 font-mono text-[10px] font-bold">
+                                {product.batch_number}
+                              </span>
+                              {stockAgeTag === 'OLD STOCK' && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-bold">
+                                  OLD STOCK
+                                </span>
+                              )}
+                              {stockAgeTag === 'NEW STOCK' && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-200 text-[10px] font-bold">
+                                  NEW STOCK
+                                </span>
+                              )}
+                              {isBestBatch && (
+                                <span
+                                  className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold"
+                                  title="Earliest non-expired batch (FEFO recommended)"
+                                >
+                                  Best Batch
+                                </span>
+                              )}
+                              {isExpSoon && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                  Exp Soon
+                                </span>
+                              )}
+                              {inCartQty !== undefined && (
+                                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800">
+                                  {inCartQty === 'Added' ? 'In Bill' : `In Bill: ${inCartQty}`}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              {!isWorker && (
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold">
+                                  PTS: {formatCurrency(product.purchase_price, symbol)}
+                                </span>
+                              )}
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
+                                PTR: {formatCurrency(product.selling_price, symbol)}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-semibold">
+                                MRP: {formatCurrency(product.mrp, symbol)}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-slate-500 flex flex-wrap gap-x-2.5">
+                              <span>Exp: {product.expiry_date}</span>
+                              <span
+                                className={`font-bold ${
+                                  outOfStock
+                                    ? 'text-red-600'
+                                    : lowStock
+                                    ? 'text-amber-600'
+                                    : 'text-emerald-600'
+                                }`}
+                              >
+                                {outOfStock ? 'Out of Stock' : `Stock: ${product.stock}`}
+                              </span>
+                              <span>Code: {product.sku}</span>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={outOfStock}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              addProductBatchToBill(product);
+                            }}
+                            className="w-8 h-8 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:bg-slate-300 text-white flex items-center justify-center shadow-2xs transition shrink-0 cursor-pointer"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           {/* Editable Line Items Table (Full-Width with PTS, PTR, MRP & Bill Rate all visible) */}
           <div className="border border-slate-200 rounded-xl overflow-hidden">
@@ -2258,11 +2098,24 @@ export default function BillingView({
                   {calculations.computedItems.length === 0 ? (
                     <tr>
                       <td colSpan={12} className="py-12 text-center text-slate-400">
-                        Type a medicine name in the search bar above, click &quot;Browse All&quot;, or tap a Quick-Add suggestion to start billing.
+                        Type a medicine name or code in the search bar above, or click &quot;Browse All&quot; to add medicines to this bill.
                       </td>
                     </tr>
                   ) : (
-                    calculations.computedItems.map((item) => (
+                    calculations.computedItems.map((item) => {
+                      const ptsQuickVal =
+                        item.purchase_price !== '' && Number(item.purchase_price) > 0
+                          ? item.purchase_price
+                          : Number(item.ref_pts || 0) > 0
+                          ? String(item.ref_pts)
+                          : '';
+                      const ptrQuickVal =
+                        item.ptr !== '' && Number(item.ptr) > 0
+                          ? item.ptr
+                          : Number(item.ref_ptr || 0) > 0
+                          ? String(item.ref_ptr)
+                          : '';
+                      return (
                       <tr key={item.row_uid} className="hover:bg-slate-50">
                         <td className="py-2 px-2.5">
                           <input
@@ -2299,37 +2152,38 @@ export default function BillingView({
                         </td>
                         <td className="py-2 px-1 text-center">
                           <input
-                            type="number"
-                            min="1"
-                            max={item.available_stock}
-                            value={item.quantity}
+                            type="text"
+                            inputMode="numeric"
+                            value={item.quantity ?? ''}
                             onChange={(e) =>
                               updateCartItem(item.row_uid, 'quantity', e.target.value)
                             }
+                            placeholder="Qty"
                             className="w-14 px-1 py-1 text-center font-bold rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
                           />
                         </td>
                         <td className="py-2 px-1 text-center">
                           <input
-                            type="number"
-                            min="0"
-                            value={item.free_quantity || 0}
+                            type="text"
+                            inputMode="numeric"
+                            value={item.free_quantity ?? ''}
                             onChange={(e) =>
                               updateCartItem(item.row_uid, 'free_quantity', e.target.value)
                             }
+                            placeholder="Free"
                             className="w-12 px-1 py-1 text-center font-bold rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-800 focus:border-emerald-600 outline-none"
                           />
                         </td>
                         {!isWorker && (
                           <td className="py-2 px-1.5 text-right bg-indigo-50/30">
                             <input
-                              type="number"
-                              step="0.01"
-                              min="0"
-                              value={item.purchase_price}
+                              type="text"
+                              inputMode="decimal"
+                              value={item.purchase_price ?? ''}
                               onChange={(e) =>
                                 updateCartItem(item.row_uid, 'purchase_price', e.target.value)
                               }
+                              placeholder="PTS"
                               title="PTS (Price to Stockist / Purchase Rate)"
                               className="w-18 px-1.5 py-1 text-right font-semibold text-indigo-800 rounded-lg border border-indigo-200 bg-white focus:border-indigo-500 outline-none"
                             />
@@ -2337,72 +2191,72 @@ export default function BillingView({
                         )}
                         <td className="py-2 px-1.5 text-right bg-sky-50/30">
                           <input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            value={item.ptr ?? item.unit_price}
+                            type="text"
+                            inputMode="decimal"
+                            value={item.ptr ?? ''}
                             onChange={(e) => updateCartItem(item.row_uid, 'ptr', e.target.value)}
+                            placeholder="PTR"
                             title="PTR (Price to Retailer)"
                             className="w-18 px-1.5 py-1 text-right font-semibold text-sky-800 rounded-lg border border-sky-200 bg-white focus:border-sky-600 outline-none"
                           />
                         </td>
                         <td className="py-2 px-1.5 text-right">
                           <input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            value={item.mrp}
+                            type="text"
+                            inputMode="decimal"
+                            value={item.mrp ?? ''}
                             onChange={(e) => updateCartItem(item.row_uid, 'mrp', e.target.value)}
+                            placeholder="MRP"
                             title="MRP (Maximum Retail Price)"
                             className="w-18 px-1.5 py-1 text-right font-semibold text-slate-700 rounded-lg border border-slate-200 bg-white focus:border-sky-600 outline-none"
                           />
                         </td>
                         <td className="py-2 px-1.5 text-right bg-emerald-50/30">
                           <input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            value={item.unit_price}
+                            type="text"
+                            inputMode="decimal"
+                            value={item.unit_price ?? ''}
                             onChange={(e) =>
                               updateCartItem(item.row_uid, 'unit_price', e.target.value)
                             }
+                            placeholder="Rate"
                             title="Active Bill Rate used to calculate invoice total"
                             className="w-20 px-1.5 py-1 text-right font-bold text-emerald-900 rounded-lg border border-emerald-400 bg-white focus:border-emerald-600 outline-none"
                           />
-                          <div className="flex justify-end gap-1 mt-1">
-                            {!isWorker && Number(item.purchase_price || 0) > 0 && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateCartItem(item.row_uid, 'unit_price', item.purchase_price)
-                                }
-                                className="px-1 py-0.2 rounded text-[9px] font-bold bg-indigo-100 hover:bg-indigo-200 text-indigo-800 cursor-pointer"
-                                title="Bill at PTS rate"
-                              >
-                                PTS
-                              </button>
-                            )}
-                            {Number(item.ptr || 0) > 0 && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateCartItem(item.row_uid, 'unit_price', item.ptr)
-                                }
-                                className="px-1 py-0.2 rounded text-[9px] font-bold bg-sky-100 hover:bg-sky-200 text-sky-800 cursor-pointer"
-                                title="Bill at PTR rate"
-                              >
-                                PTR
-                              </button>
-                            )}
-                          </div>
+                          {(ptsQuickVal || ptrQuickVal) && (
+                            <div className="flex justify-end gap-1 mt-1">
+                              {!isWorker && ptsQuickVal && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateCartItem(item.row_uid, 'unit_price', ptsQuickVal)
+                                  }
+                                  className="px-1 py-0.2 rounded text-[9px] font-bold bg-indigo-100 hover:bg-indigo-200 text-indigo-800 cursor-pointer"
+                                  title={`Click to set Bill Rate = PTS (${symbol}${ptsQuickVal})`}
+                                >
+                                  PTS
+                                </button>
+                              )}
+                              {ptrQuickVal && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateCartItem(item.row_uid, 'unit_price', ptrQuickVal)
+                                  }
+                                  className="px-1 py-0.2 rounded text-[9px] font-bold bg-sky-100 hover:bg-sky-200 text-sky-800 cursor-pointer"
+                                  title={`Click to set Bill Rate = PTR (${symbol}${ptrQuickVal})`}
+                                >
+                                  PTR
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </td>
                         <td className="py-2 px-1.5 text-right">
                           <input
-                            type="number"
-                            step="0.5"
-                            min="0"
-                            max="100"
-                            value={item.item_discount_percent}
+                            type="text"
+                            inputMode="decimal"
+                            value={item.item_discount_percent ?? ''}
                             onChange={(e) =>
                               updateCartItem(
                                 item.row_uid,
@@ -2410,21 +2264,21 @@ export default function BillingView({
                                 e.target.value
                               )
                             }
+                            placeholder="Disc%"
                             className="w-14 px-1.5 py-1 text-right rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
                           />
                         </td>
                         {enableGst && (
                           <td className="py-2 px-1.5 text-right">
                             <input
-                              type="number"
-                              step="1"
-                              min="0"
-                              max="28"
-                              value={item.gst_percentage}
+                              type="text"
+                              inputMode="decimal"
+                              value={item.gst_percentage ?? ''}
                               onChange={(e) =>
                                 updateCartItem(item.row_uid, 'gst_percentage', e.target.value)
                               }
-                              className="w-14 px-1.5 py-1 text-right rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
+                              placeholder="5"
+                              className="w-14 px-1.5 py-1 text-right font-semibold rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
                             />
                           </td>
                         )}
@@ -2442,7 +2296,8 @@ export default function BillingView({
                           </button>
                         </td>
                       </tr>
-                    ))
+                    );
+                    })
                   )}
                 </tbody>
               </table>

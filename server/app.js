@@ -1896,7 +1896,7 @@ app.post('/api/products', authenticateToken, async (req, res) => {
     const purchasePrice = Math.max(0, parseFloat(p.purchase_price ?? 0));
     const sellingPrice = Math.max(0, parseFloat(p.selling_price ?? 0));
     const mrp = Math.max(0, parseFloat(p.mrp ?? sellingPrice));
-    const gst = Math.max(0, parseFloat(p.gst_percentage ?? 12));
+    const gst = Math.max(0, parseFloat(p.gst_percentage ?? 5));
     const minStock = Math.max(0, parseInt(p.min_stock_level ?? 20, 10));
 
     const result = await db.query(
@@ -2294,7 +2294,7 @@ app.post('/api/products/bulk-import', authenticateToken, async (req, res) => {
         );
         const gst = Math.max(
           0,
-          parseFloat(row.gst_percentage ?? row['GST %'] ?? row['GST'] ?? 12) || 12
+          parseFloat(row.gst_percentage ?? row['GST %'] ?? row['GST'] ?? 5) || 5
         );
         const stock = Math.max(
           0,
@@ -2796,7 +2796,7 @@ async function processInvoiceCreation(tx, payload, performer, isOfflineSync = fa
     const afterItemDisc = +(grossLine - itemDiscAmt).toFixed(2);
 
     const gstPct = gstEnabled
-      ? parseFloat(item.gst_percentage ?? product?.gst_percentage ?? 12)
+      ? parseFloat(item.gst_percentage ?? product?.gst_percentage ?? 5)
       : 0;
     let taxableAmount = afterItemDisc;
     let gstAmount = 0;
@@ -3337,7 +3337,7 @@ app.post('/api/sync', authenticateToken, async (req, res) => {
                 parseFloat(p.purchase_price || 0),
                 parseFloat(p.selling_price || 0),
                 parseFloat(p.mrp || p.selling_price || 0),
-                parseFloat(p.gst_percentage || 12),
+                parseFloat(p.gst_percentage ?? 5),
                 parseInt(p.stock ?? p.available_stock ?? 0, 10),
                 parseInt(p.min_stock_level || 20, 10),
               ]
@@ -4477,7 +4477,7 @@ app.post('/api/restore', authenticateToken, requireOwner, async (req, res) => {
             item.mrp || 0,
             item.item_discount_percent || 0,
             item.item_discount_amount || 0,
-            item.gst_percentage || 12,
+            item.gst_percentage ?? 5,
             item.taxable_amount || 0,
             item.gst_amount || 0,
             item.line_total,

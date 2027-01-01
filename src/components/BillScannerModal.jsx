@@ -177,7 +177,7 @@ export default function BillScannerModal({ onClose, onStockUpdated, settings = {
         purchase_price: it.purchase_price ?? 0,
         selling_price: it.selling_price ?? it.ptr ?? it.purchase_price ?? 0,
         mrp: it.mrp ?? it.selling_price ?? 0,
-        gst_percentage: it.gst_percentage ?? 12.0,
+        gst_percentage: it.gst_percentage ?? 5.0,
       }));
 
       setBillItems(items);
@@ -225,7 +225,7 @@ export default function BillScannerModal({ onClose, onStockUpdated, settings = {
         purchase_price: 59.00,
         selling_price: 65.00,
         mrp: 85.00,
-        gst_percentage: 12.0,
+        gst_percentage: 5.0,
       },
     ]);
   };

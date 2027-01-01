@@ -353,7 +353,7 @@ async function parseWithGeminiVision(fileBuffer, apiKey, mimeType = 'image/jpeg'
   const base64Data = fileBuffer.toString('base64');
 
   const prompt = `Extract Indian pharmacy GST bill (${mimeType}) into pure JSON only:
-{"invoice_number":"","invoice_date":"YYYY-MM-DD","invoice_type":"Credit","party_name":"","party_address":"","party_phone":"","party_gstin":"","party_dl":"","items":[{"product_name":"","mfg":"","packing":"1*10","hsn_code":"3004","batch_number":"","expiry_date":"YYYY-MM-DD","quantity":0,"free_quantity":0,"purchase_price":0,"selling_price":0,"mrp":0,"gst_percentage":12,"line_total":0}],"subtotal":0,"tax_amount":0,"grand_total":0}
+{"invoice_number":"","invoice_date":"YYYY-MM-DD","invoice_type":"Credit","party_name":"","party_address":"","party_phone":"","party_gstin":"","party_dl":"","items":[{"product_name":"","mfg":"","packing":"1*10","hsn_code":"3004","batch_number":"","expiry_date":"YYYY-MM-DD","quantity":0,"free_quantity":0,"purchase_price":0,"selling_price":0,"mrp":0,"gst_percentage":5,"line_total":0}],"subtotal":0,"tax_amount":0,"grand_total":0}
 Convert MM/YY expiry (e.g. 04/28) to YYYY-MM-DD (2028-04-30). Default HSN to 3004 if blank. Extract every row on the bill; never invent rows. JSON only.`;
 
   // Try fastest active Gemini Vision models with minimal/zero thinking overhead (~2-3s total!)
@@ -494,7 +494,7 @@ export async function inwardBillItems(
       const purchasePrice = parseFloat(item.purchase_price || 0);
       const sellingPrice = parseFloat(item.selling_price || item.ptr || purchasePrice);
       const mrp = parseFloat(item.mrp || sellingPrice);
-      const gst = parseFloat(item.gst_percentage || 12);
+      const gst = parseFloat(item.gst_percentage ?? 5);
       const packSize = item.packing || item.pack_size || '1*10';
       const hsn = item.hsn_code || '3004';
       const sku = item.sku || `VP-${cleanName.replace(/[^A-Za-z0-9]/g, '').slice(0, 5).toUpperCase()}`;
