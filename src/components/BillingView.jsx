@@ -584,6 +584,12 @@ export default function BillingView({
       const ptsVal = Number(product.purchase_price || 0);
       const ptrVal = Number(product.selling_price || 0);
       const mrpVal = Number(product.mrp || ptrVal || ptsVal || 0);
+      const unitPriceVal =
+        preferredRate && Number(preferredRate) > 0
+          ? Number(preferredRate)
+          : ptrVal > 0
+          ? ptrVal
+          : ptsVal;
 
       return [
         ...prev,
@@ -598,14 +604,14 @@ export default function BillingView({
           expiry_date: product.expiry_date,
           pack_size: product.pack_size || '',
           available_stock: availStock,
-          quantity: '',
-          free_quantity: '',
-          purchase_price: '',
-          ptr: '',
-          mrp: '',
-          unit_price: preferredRate && Number(preferredRate) > 0 ? String(Number(preferredRate)) : '',
-          item_discount_percent: '',
-          gst_percentage: 5,
+          quantity: '1',
+          free_quantity: '0',
+          purchase_price: String(ptsVal),
+          ptr: String(ptrVal),
+          mrp: String(mrpVal),
+          unit_price: String(unitPriceVal),
+          item_discount_percent: '0',
+          gst_percentage: '5',
           ref_pts: ptsVal,
           ref_ptr: ptrVal,
           ref_mrp: mrpVal,
