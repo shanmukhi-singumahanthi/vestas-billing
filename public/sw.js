@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vestas-pharma-offline-v25';
+const CACHE_NAME = 'vestas-pharma-offline-v26';
 const CORE_ASSETS = [
   '/',
   '/index.html',

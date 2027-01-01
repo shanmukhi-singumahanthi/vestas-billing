@@ -2158,76 +2158,83 @@ export default function BillingView({
                         </td>
                         <td className="py-2 px-1 text-center">
                           <input
-                            type="text"
-                            inputMode="numeric"
+                            type="number"
+                            min="1"
+                            max={item.available_stock}
+                            step="1"
                             value={item.quantity ?? ''}
                             onChange={(e) =>
                               updateCartItem(item.row_uid, 'quantity', e.target.value)
                             }
                             placeholder="Qty"
-                            className="w-14 px-1 py-1 text-center font-bold rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
+                            className="w-16 px-1 py-1 text-center font-bold rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
                           />
                         </td>
                         <td className="py-2 px-1 text-center">
                           <input
-                            type="text"
-                            inputMode="numeric"
+                            type="number"
+                            min="0"
+                            step="1"
                             value={item.free_quantity ?? ''}
                             onChange={(e) =>
                               updateCartItem(item.row_uid, 'free_quantity', e.target.value)
                             }
                             placeholder="Free"
-                            className="w-12 px-1 py-1 text-center font-bold rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-800 focus:border-emerald-600 outline-none"
+                            className="w-14 px-1 py-1 text-center font-bold rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-800 focus:border-emerald-600 outline-none"
                           />
                         </td>
                         {!isWorker && (
                           <td className="py-2 px-1.5 text-right bg-indigo-50/30">
                             <input
-                              type="text"
-                              inputMode="decimal"
+                              type="number"
+                              step="0.01"
+                              min="0"
                               value={item.purchase_price ?? ''}
                               onChange={(e) =>
                                 updateCartItem(item.row_uid, 'purchase_price', e.target.value)
                               }
                               placeholder="PTS"
                               title="PTS (Price to Stockist / Purchase Rate)"
-                              className="w-18 px-1.5 py-1 text-right font-semibold text-indigo-800 rounded-lg border border-indigo-200 bg-white focus:border-indigo-500 outline-none"
+                              className="w-20 px-1.5 py-1 text-right font-semibold text-indigo-800 rounded-lg border border-indigo-200 bg-white focus:border-indigo-500 outline-none"
                             />
                           </td>
                         )}
                         <td className="py-2 px-1.5 text-right bg-sky-50/30">
                           <input
-                            type="text"
-                            inputMode="decimal"
+                            type="number"
+                            step="0.01"
+                            min="0"
                             value={item.ptr ?? ''}
                             onChange={(e) => updateCartItem(item.row_uid, 'ptr', e.target.value)}
                             placeholder="PTR"
                             title="PTR (Price to Retailer)"
-                            className="w-18 px-1.5 py-1 text-right font-semibold text-sky-800 rounded-lg border border-sky-200 bg-white focus:border-sky-600 outline-none"
+                            className="w-20 px-1.5 py-1 text-right font-semibold text-sky-800 rounded-lg border border-sky-200 bg-white focus:border-sky-600 outline-none"
                           />
                         </td>
                         <td className="py-2 px-1.5 text-right">
                           <input
-                            type="text"
-                            inputMode="decimal"
+                            type="number"
+                            step="0.01"
+                            min="0"
                             value={item.mrp ?? ''}
                             onChange={(e) => updateCartItem(item.row_uid, 'mrp', e.target.value)}
                             placeholder="MRP"
                             title="MRP (Maximum Retail Price)"
-                            className="w-18 px-1.5 py-1 text-right font-semibold text-slate-700 rounded-lg border border-slate-200 bg-white focus:border-sky-600 outline-none"
+                            className="w-20 px-1.5 py-1 text-right font-semibold text-slate-700 rounded-lg border border-slate-200 bg-white focus:border-sky-600 outline-none"
                           />
                         </td>
                         <td className="py-2 px-1.5 text-right bg-emerald-50/30">
                           <input
-                            type="text"
-                            inputMode="decimal"
+                            type="number"
+                            step="0.01"
+                            min="0"
                             value={item.unit_price ?? ''}
                             onChange={(e) =>
                               updateCartItem(item.row_uid, 'unit_price', e.target.value)
                             }
                             placeholder="Rate"
                             title="Active Bill Rate used to calculate invoice total"
-                            className="w-20 px-1.5 py-1 text-right font-bold text-emerald-900 rounded-lg border border-emerald-400 bg-white focus:border-emerald-600 outline-none"
+                            className="w-22 px-1.5 py-1 text-right font-bold text-emerald-900 rounded-lg border border-emerald-400 bg-white focus:border-emerald-600 outline-none"
                           />
                           {(ptsQuickVal || ptrQuickVal) && (
                             <div className="flex justify-end gap-1 mt-1">
@@ -2260,8 +2267,10 @@ export default function BillingView({
                         </td>
                         <td className="py-2 px-1.5 text-right">
                           <input
-                            type="text"
-                            inputMode="decimal"
+                            type="number"
+                            step="0.5"
+                            min="0"
+                            max="100"
                             value={item.item_discount_percent ?? ''}
                             onChange={(e) =>
                               updateCartItem(
@@ -2271,20 +2280,22 @@ export default function BillingView({
                               )
                             }
                             placeholder="Disc%"
-                            className="w-14 px-1.5 py-1 text-right rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
+                            className="w-16 px-1.5 py-1 text-right rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
                           />
                         </td>
                         {enableGst && (
                           <td className="py-2 px-1.5 text-right">
                             <input
-                              type="text"
-                              inputMode="decimal"
+                              type="number"
+                              step="1"
+                              min="0"
+                              max="28"
                               value={item.gst_percentage ?? ''}
                               onChange={(e) =>
                                 updateCartItem(item.row_uid, 'gst_percentage', e.target.value)
                               }
                               placeholder="5"
-                              className="w-14 px-1.5 py-1 text-right font-semibold rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
+                              className="w-16 px-1.5 py-1 text-right font-semibold rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
                             />
                           </td>
                         )}
