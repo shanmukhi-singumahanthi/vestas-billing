@@ -21,11 +21,32 @@ import {
   Minimize2,
   ChevronDown,
   ChevronUp,
+  History,
+  Package,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
-import { formatCurrency } from '../utils/exportAndPdf';
+import { formatCurrency, formatDateShort } from '../utils/exportAndPdf';
 
 const BillScannerModal = lazy(() => import('./BillScannerModal'));
+
+const BILLING_DRAFT_KEY = 'vestas_active_billing_draft_v1';
+
+function readSavedBillingDraft() {
+  try {
+    const raw = localStorage.getItem(BILLING_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeMedicineKey(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
 
 export default function BillingView({
   products = [],
@@ -43,10 +64,13 @@ export default function BillingView({
     ? settings.payment_methods
     : ['Cash', 'UPI', 'Card', 'Bank Transfer', 'Credit'];
 
+  const initialDraft = useMemo(() => readSavedBillingDraft(), []);
+
   const [nextInvoiceNo, setNextInvoiceNo] = useState('VP-1001');
-  const [customInvoiceNo, setCustomInvoiceNo] = useState('');
-  const [invoiceDateMode, setInvoiceDateMode] = useState('live'); // 'live' | 'custom'
+  const [customInvoiceNo, setCustomInvoiceNo] = useState(() => initialDraft?.customInvoiceNo || '');
+  const [invoiceDateMode, setInvoiceDateMode] = useState(() => initialDraft?.invoiceDateMode || 'live'); // 'live' | 'custom'
   const [customInvoiceDate, setCustomInvoiceDate] = useState(() => {
+    if (initialDraft?.customInvoiceDate) return initialDraft.customInvoiceDate;
     const now = new Date();
     const pad = (n) => String(n).padStart(2, '0');
     return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(
@@ -56,8 +80,8 @@ export default function BillingView({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
 
-  // Cart items
-  const [cart, setCart] = useState([]);
+  // Cart items (persisted across tab switches so checking Inventory/Stock never clears the cart!)
+  const [cart, setCart] = useState(() => (Array.isArray(initialDraft?.cart) ? initialDraft.cart : []));
 
   const [showBillScanner, setShowBillScanner] = useState(false);
   const [isFullScreen, setIsFullScreen] = useState(false);
@@ -89,16 +113,16 @@ export default function BillingView({
     save_to_inventory: true,
   });
 
-  // Customer selection (Optional — never compulsory)
-  const [selectedCustomerId, setSelectedCustomerId] = useState('');
-  const [customerName, setCustomerName] = useState('');
-  const [customerPhone, setCustomerPhone] = useState('');
-  const [customerAddress, setCustomerAddress] = useState('');
-  const [customerGstin, setCustomerGstin] = useState('');
-  const [customerDl, setCustomerDl] = useState('');
-  const [doctorName, setDoctorName] = useState('');
+  // Customer selection (Optional — never compulsory; persisted with active bill draft)
+  const [selectedCustomerId, setSelectedCustomerId] = useState(() => initialDraft?.selectedCustomerId || '');
+  const [customerName, setCustomerName] = useState(() => initialDraft?.customerName || '');
+  const [customerPhone, setCustomerPhone] = useState(() => initialDraft?.customerPhone || '');
+  const [customerAddress, setCustomerAddress] = useState(() => initialDraft?.customerAddress || '');
+  const [customerGstin, setCustomerGstin] = useState(() => initialDraft?.customerGstin || '');
+  const [customerDl, setCustomerDl] = useState(() => initialDraft?.customerDl || '');
+  const [doctorName, setDoctorName] = useState(() => initialDraft?.doctorName || '');
   const [showExtraCustomerFields, setShowExtraCustomerFields] = useState(false);
-  const [customerPickerQuery, setCustomerPickerQuery] = useState('');
+  const [customerPickerQuery, setCustomerPickerQuery] = useState(() => initialDraft?.customerPickerQuery || '');
   const [showCustomerDropdown, setShowCustomerDropdown] = useState(false);
 
   // Quick Add New Customer directly from Billing screen
@@ -117,13 +141,88 @@ export default function BillingView({
   // Tax & Discount controls
   const [enableGst, setEnableGst] = useState(settings?.enable_gst !== false);
   const [taxInclusive, setTaxInclusive] = useState(Boolean(settings?.tax_inclusive));
-  const [discountType, setDiscountType] = useState('amount'); // 'amount' | 'percent'
-  const [discountValue, setDiscountValue] = useState('');
+  const [discountType, setDiscountType] = useState(() => initialDraft?.discountType || 'amount'); // 'amount' | 'percent'
+  const [discountValue, setDiscountValue] = useState(() => initialDraft?.discountValue || '');
 
   // Payment controls
-  const [paymentMethod, setPaymentMethod] = useState('Cash');
-  const [customAmountPaid, setCustomAmountPaid] = useState('');
-  const [notes, setNotes] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState(() => initialDraft?.paymentMethod || 'Cash');
+  const [customAmountPaid, setCustomAmountPaid] = useState(() => initialDraft?.customAmountPaid || '');
+  const [notes, setNotes] = useState(() => initialDraft?.notes || '');
+
+  // Automatically persist active billing cart & customer draft so checking Inventory/Stock NEVER clears it
+  useEffect(() => {
+    try {
+      const hasDraft =
+        cart.length > 0 ||
+        Boolean(selectedCustomerId || customerName.trim() || customerPhone.trim() || customInvoiceNo.trim() || notes.trim());
+      if (!hasDraft) {
+        localStorage.removeItem(BILLING_DRAFT_KEY);
+        return;
+      }
+      localStorage.setItem(
+        BILLING_DRAFT_KEY,
+        JSON.stringify({
+          cart,
+          selectedCustomerId,
+          customerPickerQuery,
+          customerName,
+          customerPhone,
+          customerAddress,
+          customerGstin,
+          customerDl,
+          doctorName,
+          customInvoiceNo,
+          invoiceDateMode,
+          customInvoiceDate,
+          discountType,
+          discountValue,
+          paymentMethod,
+          customAmountPaid,
+          notes,
+        })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [
+    cart,
+    selectedCustomerId,
+    customerPickerQuery,
+    customerName,
+    customerPhone,
+    customerAddress,
+    customerGstin,
+    customerDl,
+    doctorName,
+    customInvoiceNo,
+    invoiceDateMode,
+    customInvoiceDate,
+    discountType,
+    discountValue,
+    paymentMethod,
+    customAmountPaid,
+    notes,
+  ]);
+
+  // Keep cart items' available_stock synced if user updated stock in Inventory & Stock tab
+  useEffect(() => {
+    if (!products.length || !cart.length) return;
+    const stockMap = new Map(products.map((p) => [p.id, Number(p.stock || 0)]));
+    setCart((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        if (stockMap.has(item.product_id)) {
+          const freshStock = stockMap.get(item.product_id);
+          if (freshStock !== item.available_stock) {
+            changed = true;
+            return { ...item, available_stock: freshStock };
+          }
+        }
+        return item;
+      });
+      return changed ? next : prev;
+    });
+  }, [products]);
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -692,7 +791,123 @@ export default function BillingView({
     setInvoiceDateMode('live');
     setNotes('');
     setError('');
+    setAltBatchSuggestion(null);
+    try {
+      localStorage.removeItem(BILLING_DRAFT_KEY);
+    } catch {
+      // ignore
+    }
   };
+
+  // Medicine Code / Search Insight: Old Stock vs New Stock + Previously Billed History (0ms instant!)
+  const medicineCodeInsight = useMemo(() => {
+    const q = deferredSearchQuery.trim();
+    if (!q || filteredProducts.length === 0) return null;
+
+    // Group matched products by normalized medicine name (e.g. "JOCERIN GM" & "JOCERIN-GM" group together)
+    const matchedNormNames = new Set(filteredProducts.map((p) => normalizeMedicineKey(p.name)));
+    // Show focused insight when user typed a specific medicine code/name (1 to 3 distinct medicines)
+    if (matchedNormNames.size === 0 || matchedNormNames.size > 3) return null;
+
+    // Collect ALL batches in inventory belonging to those matched medicine name(s)
+    const allRelatedBatches = products.filter((p) =>
+      matchedNormNames.has(normalizeMedicineKey(p.name))
+    );
+    if (allRelatedBatches.length === 0) return null;
+
+    const getBatchSortTime = (p) => {
+      const exp = p.expiry_date || '';
+      const expMs = exp
+        ? new Date(exp.length === 7 ? `${exp}-28` : exp).getTime()
+        : Number.MAX_SAFE_INTEGER;
+      return isNaN(expMs) ? Number.MAX_SAFE_INTEGER : expMs;
+    };
+
+    const sortedBatches = [...allRelatedBatches].sort((a, b) => {
+      const diff = getBatchSortTime(a) - getBatchSortTime(b);
+      if (diff !== 0) return diff;
+      return Number(a.id || 0) - Number(b.id || 0);
+    });
+
+    // Classify batches into Old Stock vs New Stock
+    let oldStockBatches = [];
+    let newStockBatches = [];
+    if (sortedBatches.length >= 2) {
+      // Latest expiry / newest arrival batch is New Stock; earlier batch(es) are Old Stock
+      newStockBatches = [sortedBatches[sortedBatches.length - 1]];
+      oldStockBatches = sortedBatches.slice(0, sortedBatches.length - 1);
+    } else {
+      newStockBatches = sortedBatches;
+      oldStockBatches = [];
+    }
+
+    const oldStockQty = oldStockBatches.reduce((s, p) => s + Math.max(0, Number(p.stock || 0)), 0);
+    const newStockQty = newStockBatches.reduce((s, p) => s + Math.max(0, Number(p.stock || 0)), 0);
+    const totalStockQty = oldStockQty + newStockQty;
+
+    const batchTagMap = new Map();
+    oldStockBatches.forEach((p) => batchTagMap.set(p.id, 'OLD STOCK'));
+    newStockBatches.forEach((p) =>
+      batchTagMap.set(p.id, oldStockBatches.length > 0 ? 'NEW STOCK' : 'CURRENT STOCK')
+    );
+
+    // Collect all previous bills containing this medicine (by product_id, SKU, or normalized name)
+    const relatedIds = new Set(allRelatedBatches.map((p) => Number(p.id)));
+    const relatedSkus = new Set(
+      allRelatedBatches.map((p) => String(p.sku || '').trim().toLowerCase()).filter(Boolean)
+    );
+
+    const previouslyBilled = [];
+    let totalPreviouslyBilledQty = 0;
+
+    for (const inv of invoices) {
+      for (const it of inv.items || []) {
+        const itNorm = normalizeMedicineKey(it.product_name);
+        const itSku = String(it.sku || '').trim().toLowerCase();
+        const isMatch =
+          (it.product_id && relatedIds.has(Number(it.product_id))) ||
+          (itSku && relatedSkus.has(itSku)) ||
+          (itNorm && matchedNormNames.has(itNorm));
+        if (isMatch) {
+          const qty = Number(it.quantity || 0);
+          totalPreviouslyBilledQty += qty;
+          previouslyBilled.push({
+            invoiceId: inv.id,
+            invoiceNumber: inv.invoice_number,
+            date: inv.created_at,
+            customerName: inv.customer_name || 'Walk-in Customer',
+            batchNumber: it.batch_number || '-',
+            quantity: qty,
+            freeQty: Number(it.free_quantity || 0),
+            unitPrice: Number(it.unit_price || 0),
+            lineTotal: Number(it.line_total || 0),
+            productName: it.product_name,
+          });
+        }
+      }
+    }
+
+    const primaryName =
+      matchedNormNames.size === 1
+        ? sortedBatches[0].name
+        : `${sortedBatches[0].name} (+${matchedNormNames.size - 1} related)`;
+    const primaryCodes = [...new Set(allRelatedBatches.map((p) => p.sku).filter(Boolean))].join(', ');
+
+    return {
+      title: primaryName,
+      codes: primaryCodes,
+      oldStockBatches,
+      newStockBatches,
+      oldStockQty,
+      newStockQty,
+      totalStockQty,
+      batchTagMap,
+      previouslyBilled: previouslyBilled.slice(0, 10),
+      totalPreviouslyBilledCount: previouslyBilled.length,
+      totalPreviouslyBilledQty,
+      lastBilledRate: previouslyBilled.length > 0 ? previouslyBilled[0].unitPrice : null,
+    };
+  }, [deferredSearchQuery, filteredProducts, products, invoices]);
 
   // Real-time Bill Calculations
   const calculations = useMemo(() => {
@@ -1130,9 +1345,106 @@ export default function BillingView({
           )}
         </div>
 
-        {/* Full-Width Multi-Column Search Results / Catalog Grid (Shows PTS, PTR, MRP clearly!) */}
+        {/* Full-Width Multi-Column Search Results / Catalog Grid (Shows Old/New Stock, Previously Billed & PTS/PTR/MRP!) */}
         {showSearchResultsGrid && (
-          <div className="border-t border-slate-200 max-h-[300px] overflow-y-auto p-2.5 bg-white">
+          <div className="border-t border-slate-200 max-h-[420px] overflow-y-auto p-2.5 bg-white space-y-3">
+            {/* Medicine Code Stock & Previous Billing Intelligence Panel */}
+            {medicineCodeInsight && (
+              <div className="rounded-xl border border-indigo-200 bg-gradient-to-br from-indigo-50/60 via-white to-sky-50/60 p-3 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Package className="w-4 h-4 text-indigo-600 shrink-0" />
+                    <span className="font-extrabold text-slate-900 text-xs sm:text-sm">
+                      {medicineCodeInsight.title}
+                    </span>
+                    {medicineCodeInsight.codes && (
+                      <span className="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 font-mono text-[10px] font-bold">
+                        Code: {medicineCodeInsight.codes}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 border border-amber-200 font-bold">
+                      Old Stock: {medicineCodeInsight.oldStockQty}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-900 border border-emerald-200 font-bold">
+                      New Stock: {medicineCodeInsight.newStockQty}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-lg bg-sky-100 text-sky-900 border border-sky-200 font-bold">
+                      Total Stock: {medicineCodeInsight.totalStockQty}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 border border-slate-200 font-bold">
+                      Billed Before: {medicineCodeInsight.totalPreviouslyBilledQty} units ({medicineCodeInsight.totalPreviouslyBilledCount} bill{medicineCodeInsight.totalPreviouslyBilledCount === 1 ? '' : 's'})
+                    </span>
+                  </div>
+                </div>
+
+                {/* Previously Billed History for This Medicine */}
+                <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                  <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                      <History className="w-3.5 h-3.5 text-sky-600" />
+                      Previously Billed History ({medicineCodeInsight.totalPreviouslyBilledCount})
+                    </span>
+                    {medicineCodeInsight.lastBilledRate !== null && (
+                      <span className="text-[11px] font-bold text-emerald-700">
+                        Last Billed Rate: {formatCurrency(medicineCodeInsight.lastBilledRate, symbol)}
+                      </span>
+                    )}
+                  </div>
+                  {medicineCodeInsight.previouslyBilled.length === 0 ? (
+                    <div className="px-3 py-2.5 text-[11px] text-slate-400">
+                      This medicine has not been billed in recent invoices yet.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto max-h-36 overflow-y-auto">
+                      <table className="w-full text-[11px] text-left">
+                        <thead className="bg-slate-50/80 text-slate-500 border-b border-slate-200">
+                          <tr>
+                            <th className="py-1.5 px-2.5 font-semibold">Invoice No</th>
+                            <th className="py-1.5 px-2 font-semibold">Date</th>
+                            <th className="py-1.5 px-2 font-semibold">Customer</th>
+                            <th className="py-1.5 px-2 font-semibold">Batch</th>
+                            <th className="py-1.5 px-2 font-semibold text-center">Qty</th>
+                            <th className="py-1.5 px-2 font-semibold text-right">Billed Rate</th>
+                            <th className="py-1.5 px-2.5 font-semibold text-right">Line Total</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {medicineCodeInsight.previouslyBilled.map((b, i) => (
+                            <tr key={`${b.invoiceId}-${i}`} className="hover:bg-slate-50">
+                              <td className="py-1.5 px-2.5 font-bold text-sky-700">
+                                {b.invoiceNumber}
+                              </td>
+                              <td className="py-1.5 px-2 text-slate-600 whitespace-nowrap">
+                                {formatDateShort(b.date)}
+                              </td>
+                              <td className="py-1.5 px-2 font-semibold text-slate-800 max-w-[180px] truncate">
+                                {b.customerName}
+                              </td>
+                              <td className="py-1.5 px-2 font-mono text-slate-700">
+                                {b.batchNumber}
+                              </td>
+                              <td className="py-1.5 px-2 text-center font-bold text-slate-900">
+                                {b.quantity}
+                                {b.freeQty > 0 ? ` (+${b.freeQty})` : ''}
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-bold text-emerald-700">
+                                {formatCurrency(b.unitPrice, symbol)}
+                              </td>
+                              <td className="py-1.5 px-2.5 text-right font-semibold text-slate-800">
+                                {formatCurrency(b.lineTotal, symbol)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             {filteredProducts.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-400">
                 No medicine batches match &quot;{searchQuery}&quot;. Click &quot;+ Manual&quot; above to enter it directly.
@@ -1147,6 +1459,7 @@ export default function BillingView({
                   const inCartQty = cartQtyByProductId.get(product.id);
                   const isBestBatch = bestBatchIds.has(product.id);
                   const isExpSoon = expiringSoonIds.has(product.id);
+                  const stockAgeTag = medicineCodeInsight?.batchTagMap?.get(product.id) || null;
 
                   return (
                     <div
@@ -1166,6 +1479,16 @@ export default function BillingView({
                           <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 font-mono text-[10px] font-bold">
                             {product.batch_number}
                           </span>
+                          {stockAgeTag === 'OLD STOCK' && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-bold">
+                              OLD STOCK
+                            </span>
+                          )}
+                          {stockAgeTag === 'NEW STOCK' && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-200 text-[10px] font-bold">
+                              NEW STOCK
+                            </span>
+                          )}
                           {isBestBatch && (
                             <span
                               className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold"

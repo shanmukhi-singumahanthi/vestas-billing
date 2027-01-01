@@ -422,6 +422,11 @@ export default function App() {
   const handleLogout = () => {
     setAuthToken(null);
     setUser(null);
+    try {
+      localStorage.removeItem('vestas_active_billing_draft_v1');
+    } catch {
+      // ignore
+    }
   };
 
   const handleBillCreated = (savedInvoice) => {
