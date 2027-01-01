@@ -254,37 +254,68 @@ export default function BillingView({
     return String(new Date().getFullYear()).slice(-2).padStart(2, '0');
   }, [invoiceDateMode, customInvoiceDate]);
 
-  // Compute accurate separate VCS & VCR next numbers immediately from settings + invoices
+  const [seriesMeta, setSeriesMeta] = useState({
+    vcs: { usedCount: 0, recentUsedNumbers: [], missingNumbers: [] },
+    vcr: { usedCount: 0, recentUsedNumbers: [], missingNumbers: [] },
+  });
+
+  // Compute accurate separate VCS & VCR next numbers + used/missing numbers directly from actual invoices
   useEffect(() => {
     setEnableGst(settings?.enable_gst !== false);
     setTaxInclusive(Boolean(settings?.tax_inclusive));
 
     const yy = activeYearTwoDigit;
-    const yrNum = Number(yy);
     const vcsRe = new RegExp(`^VCS${yy}(\\d+)$`, 'i');
     const vcrRe = new RegExp(`^VCR${yy}(\\d+)$`, 'i');
+    const vcsUsed = new Set();
+    const vcrUsed = new Set();
     let maxVcs = 0;
     let maxVcr = 0;
     for (const inv of invoices) {
       const str = String(inv.invoice_number || '').trim();
       const mv = str.match(vcsRe);
-      if (mv) maxVcs = Math.max(maxVcs, parseInt(mv[1], 10) || 0);
-      const mr = str.match(vcrRe);
-      if (mr) maxVcr = Math.max(maxVcr, parseInt(mr[1], 10) || 0);
-    }
-    const sameYr = Number(settings?.series_year || 0) === yrNum;
-    const nextVcs = Math.max(1, maxVcs + 1, sameYr ? Number(settings?.vcs_next_number || 1) : 1);
-    const nextVcr = Math.max(1, maxVcr + 1, sameYr ? Number(settings?.vcr_next_number || 1) : 1);
-
-    setSeriesCounters((prev) => {
-      if (prev.year === yy) {
-        return {
-          year: yy,
-          vcsSeq: Math.max(prev.vcsSeq, nextVcs),
-          vcrSeq: Math.max(prev.vcrSeq, nextVcr),
-        };
+      if (mv) {
+        const val = parseInt(mv[1], 10);
+        if (!isNaN(val) && val > 0) {
+          vcsUsed.add(val);
+          if (val > maxVcs) maxVcs = val;
+        }
       }
-      return { year: yy, vcsSeq: nextVcs, vcrSeq: nextVcr };
+      const mr = str.match(vcrRe);
+      if (mr) {
+        const val = parseInt(mr[1], 10);
+        if (!isNaN(val) && val > 0) {
+          vcrUsed.add(val);
+          if (val > maxVcr) maxVcr = val;
+        }
+      }
+    }
+
+    const buildLocalMeta = (ser, set, maxN) => {
+      const sorted = [...set].sort((a, b) => a - b);
+      const missing = [];
+      for (let i = 1; i <= Math.min(maxN, 2000); i++) {
+        if (!set.has(i)) {
+          missing.push(formatSeriesBillNo(ser, yy, i));
+          if (missing.length >= 10) break;
+        }
+      }
+      return {
+        usedCount: sorted.length,
+        recentUsedNumbers: sorted.slice(-5).map((n) => formatSeriesBillNo(ser, yy, n)),
+        missingNumbers: missing,
+      };
+    };
+
+    // Always match real remaining invoices so deleting a wrong bill rolls back cleanly (e.g. back to VCS2701)
+    setSeriesCounters({
+      year: yy,
+      vcsSeq: maxVcs + 1,
+      vcrSeq: maxVcr + 1,
+    });
+    setSeriesMeta({
+      vcs: buildLocalMeta('VCS', vcsUsed, maxVcs),
+      vcr: buildLocalMeta('VCR', vcrUsed, maxVcr),
     });
   }, [settings, invoices, activeYearTwoDigit]);
 
@@ -301,6 +332,18 @@ export default function BillingView({
           vcsSeq: Number(res.vcs.nextSeq || 1),
           vcrSeq: Number(res.vcr.nextSeq || 1),
         });
+        setSeriesMeta({
+          vcs: {
+            usedCount: res.vcs.usedCount || 0,
+            recentUsedNumbers: res.vcs.recentUsedNumbers || [],
+            missingNumbers: res.vcs.missingNumbers || [],
+          },
+          vcr: {
+            usedCount: res.vcr.usedCount || 0,
+            recentUsedNumbers: res.vcr.recentUsedNumbers || [],
+            missingNumbers: res.vcr.missingNumbers || [],
+          },
+        });
       }
     } catch {
       // fallback
@@ -314,6 +357,13 @@ export default function BillingView({
   const nextVcsNumber = formatSeriesBillNo('VCS', seriesCounters.year, seriesCounters.vcsSeq);
   const nextVcrNumber = formatSeriesBillNo('VCR', seriesCounters.year, seriesCounters.vcrSeq);
   const nextInvoiceNo = invoiceSeries === 'VCR' ? nextVcrNumber : nextVcsNumber;
+  const activeSeriesMeta = invoiceSeries === 'VCR' ? seriesMeta.vcr : seriesMeta.vcs;
+
+  const isManualNoDuplicate = useMemo(() => {
+    const typed = customInvoiceNo.trim().toLowerCase();
+    if (!typed) return false;
+    return invoices.some((inv) => String(inv.invoice_number || '').trim().toLowerCase() === typed);
+  }, [customInvoiceNo, invoices]);
 
   const deferredSearchQuery = useDeferredValue(searchQuery);
 
@@ -1807,6 +1857,64 @@ export default function BillingView({
                   onChange={(e) => setCustomInvoiceDate(e.target.value)}
                   className="w-full px-2.5 py-1.5 rounded-lg border border-sky-400 bg-white font-semibold text-slate-900 outline-none"
                 />
+              )}
+            </div>
+
+            {/* Live VCS27 / VCR27 Sequence Status & Deleted/Missing Number Reuse */}
+            <div className="sm:col-span-2 lg:col-span-4 pt-2 border-t border-sky-200/70 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-bold text-slate-700">
+                  {invoiceSeries}
+                  {seriesCounters.year} Status:
+                </span>
+                {activeSeriesMeta.usedCount === 0 ? (
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold font-mono">
+                    Fresh Series — Starting at {nextInvoiceNo}
+                  </span>
+                ) : (
+                  <>
+                    <span className="text-slate-600">
+                      Saved ({activeSeriesMeta.usedCount}):{' '}
+                      <strong className="font-mono text-slate-800">
+                        {activeSeriesMeta.recentUsedNumbers.join(', ')}
+                      </strong>
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-sky-100 text-sky-900 font-bold font-mono">
+                      Next Auto: {nextInvoiceNo}
+                    </span>
+                  </>
+                )}
+                {isManualNoDuplicate && (
+                  <span className="px-2 py-0.5 rounded-md bg-red-100 text-red-800 font-bold">
+                    Warning: &quot;{customInvoiceNo.trim()}&quot; already exists — choose another or delete old bill
+                  </span>
+                )}
+              </div>
+
+              {activeSeriesMeta.missingNumbers.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="text-amber-800 font-bold">Deleted / Reuse Available:</span>
+                  {activeSeriesMeta.missingNumbers.map((gapNo) => (
+                    <button
+                      key={gapNo}
+                      type="button"
+                      onClick={() => setCustomInvoiceNo(gapNo)}
+                      className="px-2 py-0.5 rounded-md bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-mono font-bold cursor-pointer"
+                      title={`Click to reuse deleted invoice number ${gapNo}`}
+                    >
+                      {gapNo}
+                    </button>
+                  ))}
+                  {customInvoiceNo && (
+                    <button
+                      type="button"
+                      onClick={() => setCustomInvoiceNo('')}
+                      className="px-1.5 py-0.5 rounded text-slate-500 hover:text-slate-800 underline cursor-pointer"
+                    >
+                      Use Auto ({nextInvoiceNo})
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           </div>

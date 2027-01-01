@@ -2462,7 +2462,6 @@ function formatSeriesInvoiceNumber(series, yy, seq) {
 
 async function computeNextSeriesState(dbOrTx, settingsRow = {}, dateInput = null, preloadedInvoices = null) {
   const yy = getInvoiceTwoDigitYear(dateInput);
-  const yearNum = Number(yy);
   const vcsPrefix = `VCS${yy}`;
   const vcrPrefix = `VCR${yy}`;
   const vcsRegex = new RegExp(`^VCS${yy}(\\d+)$`, 'i');
@@ -2479,42 +2478,61 @@ async function computeNextSeriesState(dbOrTx, settingsRow = {}, dateInput = null
     invNumbers = res.rows.map((r) => String(r.invoice_number || '').trim());
   }
 
+  const vcsUsedSet = new Set();
+  const vcrUsedSet = new Set();
   let maxVcs = 0;
   let maxVcr = 0;
   for (const numStr of invNumbers) {
     const mVcs = numStr.match(vcsRegex);
     if (mVcs) {
       const val = parseInt(mVcs[1], 10);
-      if (!isNaN(val) && val > maxVcs) maxVcs = val;
+      if (!isNaN(val) && val > 0) {
+        vcsUsedSet.add(val);
+        if (val > maxVcs) maxVcs = val;
+      }
     }
     const mVcr = numStr.match(vcrRegex);
     if (mVcr) {
       const val = parseInt(mVcr[1], 10);
-      if (!isNaN(val) && val > maxVcr) maxVcr = val;
+      if (!isNaN(val) && val > 0) {
+        vcrUsedSet.add(val);
+        if (val > maxVcr) maxVcr = val;
+      }
     }
   }
 
-  const sameYearInSettings = Number(settingsRow?.series_year || 0) === yearNum;
-  const settingsVcs = sameYearInSettings ? Math.max(1, Number(settingsRow?.vcs_next_number || 1)) : 1;
-  const settingsVcr = sameYearInSettings ? Math.max(1, Number(settingsRow?.vcr_next_number || 1)) : 1;
-
-  const nextVcsSeq = Math.max(1, maxVcs + 1, settingsVcs);
-  const nextVcrSeq = Math.max(1, maxVcr + 1, settingsVcr);
+  const buildSeriesSummary = (series, prefix, usedSet, maxSeq) => {
+    const usedSorted = [...usedSet].sort((a, b) => a - b);
+    const missing = [];
+    const upperScan = Math.min(maxSeq, 5000);
+    for (let i = 1; i <= upperScan; i++) {
+      if (!usedSet.has(i)) {
+        missing.push(formatSeriesInvoiceNumber(series, yy, i));
+        if (missing.length >= 15) break;
+      }
+    }
+    const nextSeq = maxSeq + 1;
+    return {
+      series,
+      prefix,
+      nextSeq,
+      nextNumber: formatSeriesInvoiceNumber(series, yy, nextSeq),
+      usedCount: usedSorted.length,
+      lastUsedNumber:
+        usedSorted.length > 0
+          ? formatSeriesInvoiceNumber(series, yy, usedSorted[usedSorted.length - 1])
+          : null,
+      recentUsedNumbers: usedSorted
+        .slice(-5)
+        .map((n) => formatSeriesInvoiceNumber(series, yy, n)),
+      missingNumbers: missing,
+    };
+  };
 
   return {
     year: yy,
-    vcs: {
-      series: 'VCS',
-      prefix: vcsPrefix,
-      nextSeq: nextVcsSeq,
-      nextNumber: formatSeriesInvoiceNumber('VCS', yy, nextVcsSeq),
-    },
-    vcr: {
-      series: 'VCR',
-      prefix: vcrPrefix,
-      nextSeq: nextVcrSeq,
-      nextNumber: formatSeriesInvoiceNumber('VCR', yy, nextVcrSeq),
-    },
+    vcs: buildSeriesSummary('VCS', vcsPrefix, vcsUsedSet, maxVcs),
+    vcr: buildSeriesSummary('VCR', vcrPrefix, vcrUsedSet, maxVcr),
   };
 }
 
@@ -3159,12 +3177,101 @@ app.put('/api/invoices/:id', authenticateToken, async (req, res) => {
   }
 });
 
-app.delete('/api/invoices/:id', authenticateToken, async (req, res) => {
+app.delete('/api/invoices/:id', authenticateToken, requireOwner, async (req, res) => {
   try {
     const db = await getDb();
     const invId = parseInt(req.params.id, 10);
-    await db.query('DELETE FROM invoices WHERE id = $1', [invId]);
-    res.json({ message: 'Invoice deleted.' });
+    const performer = req.user.fullName || req.user.username;
+
+    const result = await db.transaction(async (tx) => {
+      const invRes = await tx.query('SELECT * FROM invoices WHERE id = $1', [invId]);
+      if (invRes.rows.length === 0) {
+        return null;
+      }
+      const inv = invRes.rows[0];
+      const itemsRes = await tx.query('SELECT * FROM invoice_items WHERE invoice_id = $1', [invId]);
+
+      // 1. Restore deducted stock back to inventory for every billed product batch
+      for (const item of itemsRes.rows) {
+        if (!item.product_id) continue;
+        const prodRes = await tx.query('SELECT * FROM products WHERE id = $1', [item.product_id]);
+        if (prodRes.rows.length === 0) continue;
+        const prod = prodRes.rows[0];
+        const prevStock = Number(prod.stock || 0);
+        const restoreQty = Math.max(0, Number(item.quantity || 0));
+        const newStock = prevStock + restoreQty;
+        await tx.query(
+          'UPDATE products SET stock = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+          [newStock, prod.id]
+        );
+        if (restoreQty > 0) {
+          await tx.query(
+            `INSERT INTO stock_movements (
+              product_id, product_name, batch_number, movement_type, quantity_change,
+              previous_stock, new_stock, unit_cost, reference_id, reason, performed_by
+            ) VALUES ($1,$2,$3,'INVOICE_CANCEL_RESTORE',$4,$5,$6,$7,$8,$9,$10)`,
+            [
+              prod.id,
+              item.product_name || prod.name,
+              item.batch_number || prod.batch_number,
+              restoreQty,
+              prevStock,
+              newStock,
+              Number(item.unit_price || prod.purchase_price || 0),
+              inv.invoice_number,
+              `Restored stock after deleting/cancelling bill ${inv.invoice_number}`,
+              performer,
+            ]
+          );
+        }
+      }
+
+      // 2. Reverse linked customer purchase total & pending due if customer_id was linked
+      if (inv.customer_id) {
+        await tx.query(
+          `UPDATE customers SET
+            total_purchases = GREATEST(0, total_purchases - $1),
+            balance = GREATEST(0, balance - $2),
+            updated_at = CURRENT_TIMESTAMP
+           WHERE id = $3`,
+          [Number(inv.grand_total || 0), Number(inv.balance_due || 0), inv.customer_id]
+        );
+      }
+      await tx.query('DELETE FROM customer_payments WHERE invoice_id = $1', [invId]);
+
+      // 3. Delete invoice (cascades invoice_items)
+      await tx.query('DELETE FROM invoices WHERE id = $1', [invId]);
+
+      // 4. Recalculate exact VCS & VCR next numbers directly from remaining invoices
+      const sRes = await tx.query('SELECT * FROM settings WHERE id = 1');
+      const seriesState = await computeNextSeriesState(tx, sRes.rows[0] || {}, new Date());
+      await tx.query(
+        'UPDATE settings SET vcs_next_number = $1, vcr_next_number = $2, series_year = $3 WHERE id = 1',
+        [seriesState.vcs.nextSeq, seriesState.vcr.nextSeq, Number(seriesState.year)]
+      );
+
+      await tx.query(
+        `INSERT INTO audit_logs (action_type, entity_type, entity_id, description, old_values, performed_by)
+         VALUES ('DELETE_INVOICE', 'INVOICE', $1, $2, $3, $4)`,
+        [
+          inv.invoice_number,
+          `Deleted invoice ${inv.invoice_number} (₹${inv.grand_total}) and restored stock`,
+          JSON.stringify({ invoice: inv, itemsCount: itemsRes.rows.length }),
+          performer,
+        ]
+      );
+
+      return { deletedInvoiceNumber: inv.invoice_number, invoiceSeries: seriesState };
+    });
+
+    if (!result) {
+      return res.status(404).json({ error: 'Invoice not found.' });
+    }
+
+    res.json({
+      message: `Invoice ${result.deletedInvoiceNumber} deleted and stock restored.`,
+      ...result,
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

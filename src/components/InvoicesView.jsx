@@ -17,6 +17,7 @@ import {
   MessageSquare,
   Phone,
   Copy,
+  Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
 import { idbGetAll } from '../utils/offlineDb';
@@ -46,10 +47,12 @@ const MONTH_NAMES = [
 
 let cachedInvoicesMemory = null;
 
-export default function InvoicesView({ settings = {}, onViewInvoice }) {
+export default function InvoicesView({ settings = {}, onViewInvoice, onRefresh, user }) {
+  const isWorker = user?.role === 'worker';
   const symbol = settings?.currency_symbol || '₹';
   const [invoices, setInvoices] = useState(() => cachedInvoicesMemory || []);
   const [loading, setLoading] = useState(false);
+  const [deletingId, setDeletingId] = useState(null);
 
   // View Mode: 'list' | 'daily' | 'monthly' | 'yearly'
   const [viewMode, setViewMode] = useState('list');
@@ -440,6 +443,30 @@ export default function InvoicesView({ settings = {}, onViewInvoice }) {
     });
     return Object.values(map).sort((a, b) => b.year - a.year);
   }, [filteredInvoices]);
+
+  const handleDeleteInvoice = async (inv) => {
+    const ok = window.confirm(
+      `Delete wrong/cancelled invoice "${inv.invoice_number}" (${formatCurrency(inv.grand_total, symbol)})?\n\n• Deducted medicine stock will be automatically restored.\n• Invoice number "${inv.invoice_number}" will become available again in VCS/VCR numbering.`
+    );
+    if (!ok) return;
+    setDeletingId(inv.id);
+    setFeedback(null);
+    try {
+      const res = await apiRequest(`/api/invoices/${inv.id}`, { method: 'DELETE' });
+      const nextList = invoices.filter((x) => x.id !== inv.id);
+      cachedInvoicesMemory = nextList;
+      setInvoices(nextList);
+      setFeedback({
+        type: 'success',
+        text: res?.message || `Deleted invoice ${inv.invoice_number} and restored stock.`,
+      });
+      if (onRefresh) onRefresh();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message || 'Failed to delete invoice.' });
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const openEditModal = (inv) => {
     const dt = new Date(inv.created_at);
@@ -1086,6 +1113,17 @@ export default function InvoicesView({ settings = {}, onViewInvoice }) {
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                             </button>
+                            {!isWorker && (
+                              <button
+                                type="button"
+                                disabled={deletingId === inv.id}
+                                onClick={() => handleDeleteInvoice(inv)}
+                                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-semibold transition cursor-pointer disabled:opacity-50"
+                                title="Delete Wrong Bill (Restores Stock & Frees Invoice No)"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>

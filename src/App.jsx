@@ -811,7 +811,12 @@ export default function App() {
             )}
 
             {activeTab === 'invoices' && (
-              <InvoicesView settings={settings} onViewInvoice={setSelectedInvoice} user={user} />
+              <InvoicesView
+                settings={settings}
+                onViewInvoice={setSelectedInvoice}
+                onRefresh={fetchAllCoreData}
+                user={user}
+              />
             )}
 
             {activeTab === 'products' && (
