@@ -53,6 +53,76 @@ function normalizeMedicineKey(str) {
     .replace(/[^a-z0-9]/g, '');
 }
 
+function StepperNumberInput({
+  value,
+  onChange,
+  min = 0,
+  max = Infinity,
+  step = 1,
+  decimal = false,
+  placeholder = '',
+  title = '',
+  wrapperClass = 'w-20 border-slate-300 bg-white focus-within:border-sky-600',
+  inputClass = 'text-right font-semibold text-slate-800',
+  borderDividerClass = 'border-slate-200',
+  btnClass = 'text-slate-500 hover:bg-slate-100 hover:text-slate-900',
+}) {
+  const applyStep = (delta) => {
+    const raw = String(value ?? '').trim();
+    const curr = raw === '' ? (delta > 0 ? Math.max(0, min - step) : min) : parseFloat(raw);
+    const base = isNaN(curr) ? 0 : curr;
+    let next = +(base + delta).toFixed(decimal ? 2 : 0);
+    if (next < min) next = min;
+    if (next > max) next = max;
+    onChange(String(next));
+  };
+
+  return (
+    <div
+      title={title}
+      className={`inline-flex items-stretch rounded-lg border overflow-hidden transition ${wrapperClass}`}
+    >
+      <input
+        type="text"
+        inputMode={decimal ? 'decimal' : 'numeric'}
+        value={value ?? ''}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            applyStep(step);
+          } else if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            applyStep(-step);
+          }
+        }}
+        placeholder={placeholder}
+        className={`min-w-0 flex-1 w-full px-1.5 py-1 bg-transparent outline-none ${inputClass}`}
+      />
+      <div className={`flex flex-col w-4 shrink-0 border-l ${borderDividerClass}`}>
+        <button
+          type="button"
+          tabIndex={-1}
+          onClick={() => applyStep(step)}
+          aria-label="Increase"
+          className={`flex-1 flex items-center justify-center leading-none border-b ${borderDividerClass} cursor-pointer select-none ${btnClass}`}
+        >
+          <ChevronUp className="w-2.5 h-2.5 stroke-[2.5]" />
+        </button>
+        <button
+          type="button"
+          tabIndex={-1}
+          onClick={() => applyStep(-step)}
+          aria-label="Decrease"
+          className={`flex-1 flex items-center justify-center leading-none cursor-pointer select-none ${btnClass}`}
+        >
+          <ChevronDown className="w-2.5 h-2.5 stroke-[2.5]" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function BillingView({
   products = [],
   customers = [],
@@ -2157,84 +2227,92 @@ export default function BillingView({
                           />
                         </td>
                         <td className="py-2 px-1 text-center">
-                          <input
-                            type="number"
-                            min="1"
+                          <StepperNumberInput
+                            value={item.quantity}
+                            onChange={(val) => updateCartItem(item.row_uid, 'quantity', val)}
+                            min={1}
                             max={item.available_stock}
-                            step="1"
-                            value={item.quantity ?? ''}
-                            onChange={(e) =>
-                              updateCartItem(item.row_uid, 'quantity', e.target.value)
-                            }
+                            step={1}
                             placeholder="Qty"
-                            className="w-16 px-1 py-1 text-center font-bold rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
+                            title="Quantity (use ▲/▼ or type directly)"
+                            wrapperClass="w-18 border-slate-300 bg-white focus-within:border-sky-600"
+                            inputClass="text-center font-bold text-slate-900"
                           />
                         </td>
                         <td className="py-2 px-1 text-center">
-                          <input
-                            type="number"
-                            min="0"
-                            step="1"
-                            value={item.free_quantity ?? ''}
-                            onChange={(e) =>
-                              updateCartItem(item.row_uid, 'free_quantity', e.target.value)
-                            }
+                          <StepperNumberInput
+                            value={item.free_quantity}
+                            onChange={(val) => updateCartItem(item.row_uid, 'free_quantity', val)}
+                            min={0}
+                            step={1}
                             placeholder="Free"
-                            className="w-14 px-1 py-1 text-center font-bold rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-800 focus:border-emerald-600 outline-none"
+                            title="Free Quantity (use ▲/▼ or type directly)"
+                            wrapperClass="w-16 border-emerald-300 bg-emerald-50 focus-within:border-emerald-600"
+                            inputClass="text-center font-bold text-emerald-800"
+                            borderDividerClass="border-emerald-200"
+                            btnClass="text-emerald-700 hover:bg-emerald-100"
                           />
                         </td>
                         {!isWorker && (
                           <td className="py-2 px-1.5 text-right bg-indigo-50/30">
-                            <input
-                              type="number"
-                              step="0.01"
-                              min="0"
-                              value={item.purchase_price ?? ''}
-                              onChange={(e) =>
-                                updateCartItem(item.row_uid, 'purchase_price', e.target.value)
+                            <StepperNumberInput
+                              value={item.purchase_price}
+                              onChange={(val) =>
+                                updateCartItem(item.row_uid, 'purchase_price', val)
                               }
+                              min={0}
+                              step={1}
+                              decimal
                               placeholder="PTS"
                               title="PTS (Price to Stockist / Purchase Rate)"
-                              className="w-20 px-1.5 py-1 text-right font-semibold text-indigo-800 rounded-lg border border-indigo-200 bg-white focus:border-indigo-500 outline-none"
+                              wrapperClass="w-22 border-indigo-200 bg-white focus-within:border-indigo-500"
+                              inputClass="text-right font-semibold text-indigo-800"
+                              borderDividerClass="border-indigo-100"
+                              btnClass="text-indigo-500 hover:bg-indigo-50 hover:text-indigo-800"
                             />
                           </td>
                         )}
                         <td className="py-2 px-1.5 text-right bg-sky-50/30">
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            value={item.ptr ?? ''}
-                            onChange={(e) => updateCartItem(item.row_uid, 'ptr', e.target.value)}
+                          <StepperNumberInput
+                            value={item.ptr}
+                            onChange={(val) => updateCartItem(item.row_uid, 'ptr', val)}
+                            min={0}
+                            step={1}
+                            decimal
                             placeholder="PTR"
                             title="PTR (Price to Retailer)"
-                            className="w-20 px-1.5 py-1 text-right font-semibold text-sky-800 rounded-lg border border-sky-200 bg-white focus:border-sky-600 outline-none"
+                            wrapperClass="w-22 border-sky-200 bg-white focus-within:border-sky-600"
+                            inputClass="text-right font-semibold text-sky-800"
+                            borderDividerClass="border-sky-100"
+                            btnClass="text-sky-600 hover:bg-sky-50 hover:text-sky-900"
                           />
                         </td>
                         <td className="py-2 px-1.5 text-right">
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            value={item.mrp ?? ''}
-                            onChange={(e) => updateCartItem(item.row_uid, 'mrp', e.target.value)}
+                          <StepperNumberInput
+                            value={item.mrp}
+                            onChange={(val) => updateCartItem(item.row_uid, 'mrp', val)}
+                            min={0}
+                            step={1}
+                            decimal
                             placeholder="MRP"
                             title="MRP (Maximum Retail Price)"
-                            className="w-20 px-1.5 py-1 text-right font-semibold text-slate-700 rounded-lg border border-slate-200 bg-white focus:border-sky-600 outline-none"
+                            wrapperClass="w-22 border-slate-200 bg-white focus-within:border-sky-600"
+                            inputClass="text-right font-semibold text-slate-700"
                           />
                         </td>
                         <td className="py-2 px-1.5 text-right bg-emerald-50/30">
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            value={item.unit_price ?? ''}
-                            onChange={(e) =>
-                              updateCartItem(item.row_uid, 'unit_price', e.target.value)
-                            }
+                          <StepperNumberInput
+                            value={item.unit_price}
+                            onChange={(val) => updateCartItem(item.row_uid, 'unit_price', val)}
+                            min={0}
+                            step={1}
+                            decimal
                             placeholder="Rate"
                             title="Active Bill Rate used to calculate invoice total"
-                            className="w-22 px-1.5 py-1 text-right font-bold text-emerald-900 rounded-lg border border-emerald-400 bg-white focus:border-emerald-600 outline-none"
+                            wrapperClass="w-24 border-emerald-400 bg-white focus-within:border-emerald-600"
+                            inputClass="text-right font-bold text-emerald-900"
+                            borderDividerClass="border-emerald-200"
+                            btnClass="text-emerald-700 hover:bg-emerald-50 hover:text-emerald-900"
                           />
                           {(ptsQuickVal || ptrQuickVal) && (
                             <div className="flex justify-end gap-1 mt-1">
@@ -2266,36 +2344,36 @@ export default function BillingView({
                           )}
                         </td>
                         <td className="py-2 px-1.5 text-right">
-                          <input
-                            type="number"
-                            step="0.5"
-                            min="0"
-                            max="100"
-                            value={item.item_discount_percent ?? ''}
-                            onChange={(e) =>
-                              updateCartItem(
-                                item.row_uid,
-                                'item_discount_percent',
-                                e.target.value
-                              )
+                          <StepperNumberInput
+                            value={item.item_discount_percent}
+                            onChange={(val) =>
+                              updateCartItem(item.row_uid, 'item_discount_percent', val)
                             }
+                            min={0}
+                            max={100}
+                            step={1}
+                            decimal
                             placeholder="Disc%"
-                            className="w-16 px-1.5 py-1 text-right rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
+                            title="Item Discount %"
+                            wrapperClass="w-18 border-slate-300 bg-white focus-within:border-sky-600"
+                            inputClass="text-right text-slate-800"
                           />
                         </td>
                         {enableGst && (
                           <td className="py-2 px-1.5 text-right">
-                            <input
-                              type="number"
-                              step="1"
-                              min="0"
-                              max="28"
-                              value={item.gst_percentage ?? ''}
-                              onChange={(e) =>
-                                updateCartItem(item.row_uid, 'gst_percentage', e.target.value)
+                            <StepperNumberInput
+                              value={item.gst_percentage}
+                              onChange={(val) =>
+                                updateCartItem(item.row_uid, 'gst_percentage', val)
                               }
+                              min={0}
+                              max={28}
+                              step={1}
+                              decimal
                               placeholder="5"
-                              className="w-16 px-1.5 py-1 text-right font-semibold rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
+                              title="GST %"
+                              wrapperClass="w-16 border-slate-300 bg-white focus-within:border-sky-600"
+                              inputClass="text-right font-semibold text-slate-800"
                             />
                           </td>
                         )}
