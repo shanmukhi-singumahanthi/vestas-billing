@@ -448,14 +448,47 @@ async function handleOfflineRequest(endpoint, method, body) {
     }
   }
 
-  // 5. Invoices & Offline Bill Creation
-  if (endpoint === '/api/invoices/next-number') {
-    const settings = await idbGetKv('settings', {
-      invoice_prefix: 'VP-',
-      next_invoice_number: 1001,
-    });
+  // 5. Invoices & Offline Bill Creation (Separate VCS27 / VCR27 Yearly Sequences 1..N)
+  const computeLocalSeries = (allInvs, settingsObj, dateVal = null) => {
+    const d = dateVal ? new Date(dateVal) : new Date();
+    const yr = !isNaN(d.getTime()) ? d.getFullYear() : new Date().getFullYear();
+    const yy = String(yr).slice(-2).padStart(2, '0');
+    const yrNum = Number(yy);
+    const vcsRe = new RegExp(`^VCS${yy}(\\d+)$`, 'i');
+    const vcrRe = new RegExp(`^VCR${yy}(\\d+)$`, 'i');
+    let maxVcs = 0;
+    let maxVcr = 0;
+    for (const inv of allInvs || []) {
+      const s = String(inv.invoice_number || '').trim();
+      const mv = s.match(vcsRe);
+      if (mv) maxVcs = Math.max(maxVcs, parseInt(mv[1], 10) || 0);
+      const mr = s.match(vcrRe);
+      if (mr) maxVcr = Math.max(maxVcr, parseInt(mr[1], 10) || 0);
+    }
+    const sameYr = Number(settingsObj?.series_year || 0) === yrNum;
+    const nextVcs = Math.max(1, maxVcs + 1, sameYr ? Number(settingsObj?.vcs_next_number || 1) : 1);
+    const nextVcr = Math.max(1, maxVcr + 1, sameYr ? Number(settingsObj?.vcr_next_number || 1) : 1);
+    const fmt = (ser, n) => `${ser}${yy}${n < 10 ? String(n).padStart(2, '0') : String(n)}`;
     return {
-      invoiceNumber: `${settings.invoice_prefix || 'VP-'}${settings.next_invoice_number || 1001}`,
+      year: yy,
+      vcs: { series: 'VCS', prefix: `VCS${yy}`, nextSeq: nextVcs, nextNumber: fmt('VCS', nextVcs) },
+      vcr: { series: 'VCR', prefix: `VCR${yy}`, nextSeq: nextVcr, nextNumber: fmt('VCR', nextVcr) },
+    };
+  };
+
+  if (endpoint.startsWith('/api/invoices/next-number')) {
+    const [settings, allInvoices] = await Promise.all([
+      idbGetKv('settings', { vcs_next_number: 1, vcr_next_number: 1, series_year: 27 }),
+      idbGetAll('invoices'),
+    ]);
+    const isVcr = endpoint.toUpperCase().includes('SERIES=VCR');
+    const st = computeLocalSeries(allInvoices, settings);
+    return {
+      invoiceNumber: isVcr ? st.vcr.nextNumber : st.vcs.nextNumber,
+      series: isVcr ? 'VCR' : 'VCS',
+      year: st.year,
+      vcs: st.vcs,
+      vcr: st.vcr,
     };
   }
 
@@ -467,16 +500,27 @@ async function handleOfflineRequest(endpoint, method, body) {
 
     if (method === 'POST' && endpoint === '/api/invoices') {
       const settings = await idbGetKv('settings', {
-        invoice_prefix: 'VP-',
+        invoice_prefix: 'VCS',
         next_invoice_number: 1001,
+        vcs_next_number: 1,
+        vcr_next_number: 1,
+        series_year: 27,
         enable_gst: true,
         tax_inclusive: false,
       });
       const allProducts = await idbGetAll('products');
 
-      const prefix = settings.invoice_prefix || 'VP-';
-      const nextNum = Number(settings.next_invoice_number || 1001);
-      const invoiceNumber = `${prefix}${nextNum}`;
+      const effectiveSeries =
+        String(body.invoice_series || '').toUpperCase() === 'VCR'
+          ? 'VCR'
+          : String(body.invoice_series || '').toUpperCase() === 'VCS'
+          ? 'VCS'
+          : body.payment_method === 'Credit'
+          ? 'VCR'
+          : 'VCS';
+      const st = computeLocalSeries(allInvoices, settings, body.created_at || new Date());
+      const activeSt = effectiveSeries === 'VCR' ? st.vcr : st.vcs;
+      const invoiceNumber = (body.invoice_number || '').trim() || activeSt.nextNumber;
       const clientInvoiceUid =
         body.client_invoice_uid || `inv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -648,10 +692,20 @@ async function handleOfflineRequest(endpoint, method, body) {
       };
 
       await idbPut('invoices', offlineInvoice);
-      await idbSetKv('settings', {
-        ...settings,
-        next_invoice_number: nextNum + 1,
-      });
+      const parsedSer = String(offlineInvoice.invoice_number).match(/^(VCS|VCR)(\d{2})(\d+)$/i);
+      if (parsedSer) {
+        const usedSer = parsedSer[1].toUpperCase();
+        const usedYr = Number(parsedSer[2]);
+        const usedSeq = parseInt(parsedSer[3], 10);
+        const curVcs = Number(settings.series_year) === usedYr ? Number(settings.vcs_next_number || 1) : 1;
+        const curVcr = Number(settings.series_year) === usedYr ? Number(settings.vcr_next_number || 1) : 1;
+        await idbSetKv('settings', {
+          ...settings,
+          series_year: usedYr,
+          vcs_next_number: usedSer === 'VCS' ? Math.max(curVcs, usedSeq + 1) : curVcs,
+          vcr_next_number: usedSer === 'VCR' ? Math.max(curVcr, usedSeq + 1) : curVcr,
+        });
+      }
 
       await enqueueOfflineOperation({
         operation_id: clientInvoiceUid,

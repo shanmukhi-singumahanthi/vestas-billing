@@ -42,6 +42,13 @@ function readSavedBillingDraft() {
   }
 }
 
+function formatSeriesBillNo(series, yy, seq) {
+  const s = String(series || 'VCS').toUpperCase() === 'VCR' ? 'VCR' : 'VCS';
+  const yr = String(yy || String(new Date().getFullYear()).slice(-2)).slice(-2).padStart(2, '0');
+  const n = Math.max(1, parseInt(seq, 10) || 1);
+  return `${s}${yr}${n < 10 ? String(n).padStart(2, '0') : String(n)}`;
+}
+
 function normalizeMedicineKey(str) {
   return String(str || '')
     .toLowerCase()
@@ -66,7 +73,17 @@ export default function BillingView({
 
   const initialDraft = useMemo(() => readSavedBillingDraft(), []);
 
-  const [nextInvoiceNo, setNextInvoiceNo] = useState('VP-1001');
+  const [invoiceSeries, setInvoiceSeries] = useState(() =>
+    initialDraft?.invoiceSeries === 'VCR' ? 'VCR' : 'VCS'
+  );
+  const [seriesCounters, setSeriesCounters] = useState(() => {
+    const yy = String(new Date().getFullYear()).slice(-2).padStart(2, '0');
+    return {
+      year: yy,
+      vcsSeq: 1,
+      vcrSeq: 1,
+    };
+  });
   const [customInvoiceNo, setCustomInvoiceNo] = useState(() => initialDraft?.customInvoiceNo || '');
   const [invoiceDateMode, setInvoiceDateMode] = useState(() => initialDraft?.invoiceDateMode || 'live'); // 'live' | 'custom'
   const [customInvoiceDate, setCustomInvoiceDate] = useState(() => {
@@ -171,6 +188,7 @@ export default function BillingView({
           customerGstin,
           customerDl,
           doctorName,
+          invoiceSeries,
           customInvoiceNo,
           invoiceDateMode,
           customInvoiceDate,
@@ -194,6 +212,7 @@ export default function BillingView({
     customerGstin,
     customerDl,
     doctorName,
+    invoiceSeries,
     customInvoiceNo,
     invoiceDateMode,
     customInvoiceDate,
@@ -227,28 +246,74 @@ export default function BillingView({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
+  const activeYearTwoDigit = useMemo(() => {
+    if (invoiceDateMode === 'custom' && customInvoiceDate) {
+      const d = new Date(customInvoiceDate);
+      if (!isNaN(d.getTime())) return String(d.getFullYear()).slice(-2).padStart(2, '0');
+    }
+    return String(new Date().getFullYear()).slice(-2).padStart(2, '0');
+  }, [invoiceDateMode, customInvoiceDate]);
+
+  // Compute accurate separate VCS & VCR next numbers immediately from settings + invoices
   useEffect(() => {
     setEnableGst(settings?.enable_gst !== false);
     setTaxInclusive(Boolean(settings?.tax_inclusive));
-    if (settings?.next_invoice_number) {
-      setNextInvoiceNo(`${settings.invoice_prefix || 'VP-'}${settings.next_invoice_number}`);
+
+    const yy = activeYearTwoDigit;
+    const yrNum = Number(yy);
+    const vcsRe = new RegExp(`^VCS${yy}(\\d+)$`, 'i');
+    const vcrRe = new RegExp(`^VCR${yy}(\\d+)$`, 'i');
+    let maxVcs = 0;
+    let maxVcr = 0;
+    for (const inv of invoices) {
+      const str = String(inv.invoice_number || '').trim();
+      const mv = str.match(vcsRe);
+      if (mv) maxVcs = Math.max(maxVcs, parseInt(mv[1], 10) || 0);
+      const mr = str.match(vcrRe);
+      if (mr) maxVcr = Math.max(maxVcr, parseInt(mr[1], 10) || 0);
     }
-  }, [settings]);
+    const sameYr = Number(settings?.series_year || 0) === yrNum;
+    const nextVcs = Math.max(1, maxVcs + 1, sameYr ? Number(settings?.vcs_next_number || 1) : 1);
+    const nextVcr = Math.max(1, maxVcr + 1, sameYr ? Number(settings?.vcr_next_number || 1) : 1);
+
+    setSeriesCounters((prev) => {
+      if (prev.year === yy) {
+        return {
+          year: yy,
+          vcsSeq: Math.max(prev.vcsSeq, nextVcs),
+          vcrSeq: Math.max(prev.vcrSeq, nextVcr),
+        };
+      }
+      return { year: yy, vcsSeq: nextVcs, vcrSeq: nextVcr };
+    });
+  }, [settings, invoices, activeYearTwoDigit]);
 
   const fetchNextNumber = async () => {
     try {
-      const res = await apiRequest('/api/invoices/next-number');
-      if (res.invoiceNumber) setNextInvoiceNo(res.invoiceNumber);
+      const dateParam =
+        invoiceDateMode === 'custom' && customInvoiceDate
+          ? `&date=${encodeURIComponent(new Date(customInvoiceDate).toISOString())}`
+          : '';
+      const res = await apiRequest(`/api/invoices/next-number?series=${invoiceSeries}${dateParam}`);
+      if (res?.vcs && res?.vcr) {
+        setSeriesCounters({
+          year: res.year || activeYearTwoDigit,
+          vcsSeq: Number(res.vcs.nextSeq || 1),
+          vcrSeq: Number(res.vcr.nextSeq || 1),
+        });
+      }
     } catch {
       // fallback
     }
   };
 
   useEffect(() => {
-    if (!settings?.next_invoice_number) {
-      fetchNextNumber();
-    }
-  }, [settings?.next_invoice_number]);
+    fetchNextNumber();
+  }, [activeYearTwoDigit]);
+
+  const nextVcsNumber = formatSeriesBillNo('VCS', seriesCounters.year, seriesCounters.vcsSeq);
+  const nextVcrNumber = formatSeriesBillNo('VCR', seriesCounters.year, seriesCounters.vcrSeq);
+  const nextInvoiceNo = invoiceSeries === 'VCR' ? nextVcrNumber : nextVcsNumber;
 
   const deferredSearchQuery = useDeferredValue(searchQuery);
 
@@ -1044,6 +1109,7 @@ export default function BillingView({
         body: JSON.stringify({
           client_invoice_uid: clientInvoiceUid,
           invoice_number: customInvoiceNo.trim() || undefined,
+          invoice_series: invoiceSeries,
           customer_id: selectedCustomerId || null,
           customer_name: customerName.trim() || 'Walk-in Customer',
           customer_phone: customerPhone,
@@ -1063,12 +1129,25 @@ export default function BillingView({
         }),
       });
 
+      const savedNo = String(savedInvoice?.invoice_number || '').trim();
       clearBill();
-      // Optimistically bump displayed invoice number in 0ms so Print Modal opens instantly
-      setNextInvoiceNo((prev) => {
-        const m = String(prev || '').match(/^(.*?)(\d+)$/);
-        return m ? `${m[1]}${parseInt(m[2], 10) + 1}` : prev;
-      });
+      // Optimistically bump ONLY the used series (VCS or VCR) by +1 in 0ms
+      const mSaved = savedNo.match(/^(VCS|VCR)(\d{2})(\d+)$/i);
+      if (mSaved) {
+        const usedSer = mSaved[1].toUpperCase();
+        const usedSeq = parseInt(mSaved[3], 10);
+        setSeriesCounters((prev) => ({
+          ...prev,
+          vcsSeq: usedSer === 'VCS' ? Math.max(prev.vcsSeq, usedSeq + 1) : prev.vcsSeq,
+          vcrSeq: usedSer === 'VCR' ? Math.max(prev.vcrSeq, usedSeq + 1) : prev.vcrSeq,
+        }));
+      } else {
+        setSeriesCounters((prev) => ({
+          ...prev,
+          vcsSeq: invoiceSeries === 'VCS' ? prev.vcsSeq + 1 : prev.vcsSeq,
+          vcrSeq: invoiceSeries === 'VCR' ? prev.vcrSeq + 1 : prev.vcrSeq,
+        }));
+      }
       if (onBillCreated) {
         onBillCreated(savedInvoice);
       }
@@ -1623,8 +1702,62 @@ export default function BillingView({
             </div>
           )}
 
-          {/* Invoice Number & Date Selection (Supports Live Up-to-Date or Any Previous Day, Month, or Year) */}
-          <div className="bg-sky-50/60 rounded-xl p-3.5 border border-sky-200/80 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          {/* Invoice Series (VCS27 / VCR27), Number & Date Selection */}
+          <div className="bg-sky-50/60 rounded-xl p-3.5 border border-sky-200/80 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                Invoice Series (Separate 1 to N)
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInvoiceSeries('VCS');
+                    if (paymentMethod === 'Credit') setPaymentMethod('Cash');
+                  }}
+                  className={`px-2 py-1.5 rounded-lg border text-left transition cursor-pointer ${
+                    invoiceSeries === 'VCS'
+                      ? 'bg-sky-600 text-white border-sky-600 shadow-2xs'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="font-extrabold text-[11px] leading-tight">
+                    VCS{seriesCounters.year} (Cash)
+                  </div>
+                  <div
+                    className={`font-mono text-[10px] ${
+                      invoiceSeries === 'VCS' ? 'text-sky-100' : 'text-slate-500'
+                    }`}
+                  >
+                    Next: {nextVcsNumber}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInvoiceSeries('VCR');
+                    setPaymentMethod('Credit');
+                  }}
+                  className={`px-2 py-1.5 rounded-lg border text-left transition cursor-pointer ${
+                    invoiceSeries === 'VCR'
+                      ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="font-extrabold text-[11px] leading-tight">
+                    VCR{seriesCounters.year} (Credit)
+                  </div>
+                  <div
+                    className={`font-mono text-[10px] ${
+                      invoiceSeries === 'VCR' ? 'text-amber-100' : 'text-slate-500'
+                    }`}
+                  >
+                    Next: {nextVcrNumber}
+                  </div>
+                </button>
+              </div>
+            </div>
+
             <div>
               <label className="block text-[11px] font-bold text-slate-700 mb-1">
                 Invoice Number (Auto or Manual)
@@ -1634,7 +1767,7 @@ export default function BillingView({
                 value={customInvoiceNo}
                 onChange={(e) => setCustomInvoiceNo(e.target.value)}
                 placeholder={`Auto: ${nextInvoiceNo}`}
-                className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-bold text-sky-800 focus:border-sky-600 outline-none"
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono font-bold text-sky-800 focus:border-sky-600 outline-none"
               />
             </div>
 
@@ -2298,7 +2431,13 @@ export default function BillingView({
                   </label>
                   <select
                     value={paymentMethod}
-                    onChange={(e) => setPaymentMethod(e.target.value)}
+                    onChange={(e) => {
+                      const nextMethod = e.target.value;
+                      setPaymentMethod(nextMethod);
+                      if (!customInvoiceNo.trim()) {
+                        setInvoiceSeries(nextMethod === 'Credit' ? 'VCR' : 'VCS');
+                      }
+                    }}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold text-slate-800 focus:border-sky-600 outline-none"
                   >
                     {paymentMethods.map((m) => (

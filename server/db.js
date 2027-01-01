@@ -167,6 +167,7 @@ async function initializeSchema(db) {
         (SELECT is_active FROM customers LIMIT 1) AS cust_active_ok,
         (SELECT gemini_api_key IS NOT NULL FROM settings LIMIT 1) AS gemini_col_ok,
         (SELECT landline IS NOT NULL FROM settings LIMIT 1) AS landline_col_ok,
+        (SELECT vcs_next_number IS NOT NULL FROM settings LIMIT 1) AS series_cols_ok,
         (SELECT token_version FROM users LIMIT 1) AS token_ver_ok
     `);
     const uRow = ultraFast.rows?.[0];
@@ -208,6 +209,9 @@ async function initializeSchema(db) {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INT DEFAULT 1;
         ALTER TABLE settings ADD COLUMN IF NOT EXISTS gemini_api_key TEXT DEFAULT '';
         ALTER TABLE settings ADD COLUMN IF NOT EXISTS landline VARCHAR(50) DEFAULT '';
+        ALTER TABLE settings ADD COLUMN IF NOT EXISTS vcs_next_number INT DEFAULT 1;
+        ALTER TABLE settings ADD COLUMN IF NOT EXISTS vcr_next_number INT DEFAULT 1;
+        ALTER TABLE settings ADD COLUMN IF NOT EXISTS series_year INT DEFAULT 27;
         ALTER TABLE customers ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE;
 
         UPDATE settings
@@ -286,8 +290,11 @@ async function initializeSchema(db) {
       dl_no_1 VARCHAR(100) DEFAULT '',
       dl_no_2 VARCHAR(100) DEFAULT '',
       logo_url TEXT DEFAULT '',
-      invoice_prefix VARCHAR(30) DEFAULT 'VP-',
+      invoice_prefix VARCHAR(30) DEFAULT 'VCS',
       next_invoice_number INT DEFAULT 1001,
+      vcs_next_number INT DEFAULT 1,
+      vcr_next_number INT DEFAULT 1,
+      series_year INT DEFAULT 27,
       default_invoice_format VARCHAR(20) DEFAULT 'A4',
       default_gst_rate NUMERIC(5,2) DEFAULT 12.00,
       enable_gst BOOLEAN DEFAULT TRUE,

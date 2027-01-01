@@ -1767,13 +1767,20 @@ app.get('/api/bootstrap', authenticateToken, async (req, res) => {
     }
 
     const dashboard = await buildDashboardMetrics(db, rawProducts, invoices, customers);
+    const seriesState = await computeNextSeriesState(db, rawSettings, new Date(), invoices);
 
     const safeProducts = isWorker
       ? rawProducts.map((p) => ({ ...p, purchase_price: '0.00' }))
       : rawProducts;
 
     res.json({
-      settings: rawSettings,
+      settings: {
+        ...rawSettings,
+        vcs_next_number: seriesState.vcs.nextSeq,
+        vcr_next_number: seriesState.vcr.nextSeq,
+        series_year: Number(seriesState.year),
+      },
+      invoiceSeries: seriesState,
       dashboard,
       products: safeProducts,
       customers,
@@ -2439,15 +2446,96 @@ app.delete('/api/products/:id', authenticateToken, async (req, res) => {
 // ==========================================
 // 5. BILLING & INVOICES ROUTES
 // ==========================================
+function getInvoiceTwoDigitYear(dateInput) {
+  const d = dateInput ? new Date(dateInput) : new Date();
+  const yr = !isNaN(d.getTime()) ? d.getFullYear() : new Date().getFullYear();
+  return String(yr).slice(-2).padStart(2, '0');
+}
+
+function formatSeriesInvoiceNumber(series, yy, seq) {
+  const cleanSeries = String(series || 'VCS').toUpperCase() === 'VCR' ? 'VCR' : 'VCS';
+  const cleanYear = String(yy || getInvoiceTwoDigitYear()).slice(-2).padStart(2, '0');
+  const num = Math.max(1, parseInt(seq, 10) || 1);
+  const seqStr = num < 10 ? String(num).padStart(2, '0') : String(num);
+  return `${cleanSeries}${cleanYear}${seqStr}`;
+}
+
+async function computeNextSeriesState(dbOrTx, settingsRow = {}, dateInput = null, preloadedInvoices = null) {
+  const yy = getInvoiceTwoDigitYear(dateInput);
+  const yearNum = Number(yy);
+  const vcsPrefix = `VCS${yy}`;
+  const vcrPrefix = `VCR${yy}`;
+  const vcsRegex = new RegExp(`^VCS${yy}(\\d+)$`, 'i');
+  const vcrRegex = new RegExp(`^VCR${yy}(\\d+)$`, 'i');
+
+  let invNumbers = [];
+  if (Array.isArray(preloadedInvoices)) {
+    invNumbers = preloadedInvoices.map((i) => String(i.invoice_number || '').trim());
+  } else {
+    const res = await dbOrTx.query(
+      'SELECT invoice_number FROM invoices WHERE UPPER(invoice_number) LIKE $1 OR UPPER(invoice_number) LIKE $2',
+      [`${vcsPrefix}%`, `${vcrPrefix}%`]
+    );
+    invNumbers = res.rows.map((r) => String(r.invoice_number || '').trim());
+  }
+
+  let maxVcs = 0;
+  let maxVcr = 0;
+  for (const numStr of invNumbers) {
+    const mVcs = numStr.match(vcsRegex);
+    if (mVcs) {
+      const val = parseInt(mVcs[1], 10);
+      if (!isNaN(val) && val > maxVcs) maxVcs = val;
+    }
+    const mVcr = numStr.match(vcrRegex);
+    if (mVcr) {
+      const val = parseInt(mVcr[1], 10);
+      if (!isNaN(val) && val > maxVcr) maxVcr = val;
+    }
+  }
+
+  const sameYearInSettings = Number(settingsRow?.series_year || 0) === yearNum;
+  const settingsVcs = sameYearInSettings ? Math.max(1, Number(settingsRow?.vcs_next_number || 1)) : 1;
+  const settingsVcr = sameYearInSettings ? Math.max(1, Number(settingsRow?.vcr_next_number || 1)) : 1;
+
+  const nextVcsSeq = Math.max(1, maxVcs + 1, settingsVcs);
+  const nextVcrSeq = Math.max(1, maxVcr + 1, settingsVcr);
+
+  return {
+    year: yy,
+    vcs: {
+      series: 'VCS',
+      prefix: vcsPrefix,
+      nextSeq: nextVcsSeq,
+      nextNumber: formatSeriesInvoiceNumber('VCS', yy, nextVcsSeq),
+    },
+    vcr: {
+      series: 'VCR',
+      prefix: vcrPrefix,
+      nextSeq: nextVcrSeq,
+      nextNumber: formatSeriesInvoiceNumber('VCR', yy, nextVcrSeq),
+    },
+  };
+}
+
 app.get('/api/invoices/next-number', authenticateToken, async (req, res) => {
   try {
     const db = await getDb();
     const sRes = await db.query(
-      'SELECT invoice_prefix, next_invoice_number FROM settings WHERE id = 1'
+      'SELECT invoice_prefix, next_invoice_number, vcs_next_number, vcr_next_number, series_year FROM settings WHERE id = 1'
     );
-    const s = sRes.rows[0] || { invoice_prefix: 'VP-', next_invoice_number: 1001 };
+    const s = sRes.rows[0] || {};
+    const requestedSeries = String(req.query.series || 'VCS').toUpperCase() === 'VCR' ? 'VCR' : 'VCS';
+    const dateParam = req.query.date || null;
+    const state = await computeNextSeriesState(db, s, dateParam);
+    const active = requestedSeries === 'VCR' ? state.vcr : state.vcs;
+
     res.json({
-      invoiceNumber: `${s.invoice_prefix || 'VP-'}${s.next_invoice_number || 1001}`,
+      invoiceNumber: active.nextNumber,
+      series: requestedSeries,
+      year: state.year,
+      vcs: state.vcs,
+      vcr: state.vcr,
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -2537,6 +2625,7 @@ async function processInvoiceCreation(tx, payload, performer, isOfflineSync = fa
   const {
     client_invoice_uid,
     invoice_number: requestedInvoiceNumber,
+    invoice_series: requestedSeries,
     customer_id,
     customer_name,
     customer_phone,
@@ -2575,15 +2664,37 @@ async function processInvoiceCreation(tx, payload, performer, isOfflineSync = fa
 
   const sRes = await tx.query('SELECT * FROM settings WHERE id = 1');
   const settings = sRes.rows[0];
-  const prefix = settings.invoice_prefix || 'VP-';
-  let nextNum = Number(settings.next_invoice_number || 1001);
-  let invoiceNumber = requestedInvoiceNumber || `${prefix}${nextNum}`;
+  const effectiveSeries =
+    String(requestedSeries || '').toUpperCase() === 'VCR'
+      ? 'VCR'
+      : String(requestedSeries || '').toUpperCase() === 'VCS'
+      ? 'VCS'
+      : payment_method === 'Credit'
+      ? 'VCR'
+      : 'VCS';
 
-  const checkDup = await tx.query('SELECT id FROM invoices WHERE invoice_number = $1', [
+  const seriesState = await computeNextSeriesState(tx, settings, created_at || new Date());
+  const activeSeriesInfo = effectiveSeries === 'VCR' ? seriesState.vcr : seriesState.vcs;
+  const yy = seriesState.year;
+  let assignedSeq = activeSeriesInfo.nextSeq;
+  let invoiceNumber = (requestedInvoiceNumber || '').trim() || activeSeriesInfo.nextNumber;
+
+  const checkDup = await tx.query('SELECT id FROM invoices WHERE UPPER(invoice_number) = UPPER($1)', [
     invoiceNumber,
   ]);
   if (checkDup.rows.length > 0) {
-    invoiceNumber = `${prefix}${nextNum}-${Date.now().toString().slice(-4)}`;
+    // Bump sequence cleanly inside the same series until unique
+    let bumpSeq = assignedSeq + 1;
+    let candidate = formatSeriesInvoiceNumber(effectiveSeries, yy, bumpSeq);
+    while (
+      (await tx.query('SELECT id FROM invoices WHERE UPPER(invoice_number) = UPPER($1)', [candidate])).rows
+        .length > 0
+    ) {
+      bumpSeq++;
+      candidate = formatSeriesInvoiceNumber(effectiveSeries, yy, bumpSeq);
+    }
+    assignedSeq = bumpSeq;
+    invoiceNumber = candidate;
   }
 
   let subtotal = 0;
@@ -2922,20 +3033,23 @@ async function processInvoiceCreation(tx, payload, performer, isOfflineSync = fa
     );
   }
 
-  if (!requestedInvoiceNumber) {
-    await tx.query(
-      'UPDATE settings SET next_invoice_number = next_invoice_number + 1 WHERE id = 1'
-    );
-  } else {
-    // If an offline invoice had a numeric suffix >= next_invoice_number, bump next_invoice_number safely
-    const numMatch = String(invoiceNumber).match(/(\d+)$/);
-    if (numMatch) {
-      const usedNum = parseInt(numMatch[1], 10);
-      if (usedNum >= nextNum) {
-        await tx.query('UPDATE settings SET next_invoice_number = $1 WHERE id = 1', [
-          usedNum + 1,
-        ]);
-      }
+  // Advance the separate VCS / VCR yearly series counter cleanly (independent 1..N sequences)
+  const parsedSeriesMatch = String(invoiceNumber).trim().match(/^(VCS|VCR)(\d{2})(\d+)$/i);
+  if (parsedSeriesMatch) {
+    const usedSeries = parsedSeriesMatch[1].toUpperCase();
+    const usedYear = Number(parsedSeriesMatch[2]);
+    const usedSeq = parseInt(parsedSeriesMatch[3], 10);
+    const currentYearNum = Number(getInvoiceTwoDigitYear(new Date()));
+    if (usedYear === currentYearNum) {
+      const sameYr = Number(settings.series_year || 0) === currentYearNum;
+      const curVcs = sameYr ? Number(settings.vcs_next_number || 1) : 1;
+      const curVcr = sameYr ? Number(settings.vcr_next_number || 1) : 1;
+      const nextVcs = usedSeries === 'VCS' ? Math.max(curVcs, usedSeq + 1) : curVcs;
+      const nextVcr = usedSeries === 'VCR' ? Math.max(curVcr, usedSeq + 1) : curVcr;
+      await tx.query(
+        'UPDATE settings SET vcs_next_number = $1, vcr_next_number = $2, series_year = $3 WHERE id = 1',
+        [nextVcs, nextVcr, currentYearNum]
+      );
     }
   }
 
