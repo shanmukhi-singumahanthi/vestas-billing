@@ -442,6 +442,48 @@ async function initializeSchema(db) {
       performed_by VARCHAR(100) DEFAULT 'Owner',
       created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );
+
+    CREATE TABLE IF NOT EXISTS purchases (
+      id SERIAL PRIMARY KEY,
+      purchase_number VARCHAR(80) NOT NULL,
+      supplier_name VARCHAR(200) NOT NULL DEFAULT 'Supplier',
+      supplier_phone VARCHAR(50) DEFAULT '',
+      supplier_gstin VARCHAR(50) DEFAULT '',
+      subtotal NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+      tax_amount NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+      round_off NUMERIC(8,2) DEFAULT 0.00,
+      grand_total NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+      payment_method VARCHAR(50) NOT NULL DEFAULT 'Credit',
+      payment_status VARCHAR(30) NOT NULL DEFAULT 'Unpaid',
+      amount_paid NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+      balance_due NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+      total_units INT NOT NULL DEFAULT 0,
+      notes TEXT DEFAULT '',
+      created_by VARCHAR(100) DEFAULT 'Owner',
+      purchase_date TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+      created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS purchase_items (
+      id SERIAL PRIMARY KEY,
+      purchase_id INT NOT NULL REFERENCES purchases(id) ON DELETE CASCADE,
+      product_id INT REFERENCES products(id) ON DELETE SET NULL,
+      product_name VARCHAR(250) NOT NULL,
+      sku VARCHAR(100) DEFAULT '',
+      hsn_code VARCHAR(30) DEFAULT '3004',
+      batch_number VARCHAR(100) DEFAULT '',
+      expiry_date VARCHAR(20) DEFAULT '',
+      pack_size VARCHAR(80) DEFAULT '',
+      quantity INT NOT NULL DEFAULT 0,
+      free_quantity INT NOT NULL DEFAULT 0,
+      purchase_price NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+      selling_price NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+      mrp NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+      gst_percentage NUMERIC(5,2) NOT NULL DEFAULT 5.00,
+      taxable_amount NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+      gst_amount NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+      line_total NUMERIC(12,2) NOT NULL DEFAULT 0.00
+    );
   `);
 
   // Safe schema migrations for existing database
@@ -478,6 +520,8 @@ async function initializeSchema(db) {
     CREATE INDEX IF NOT EXISTS idx_invoice_items_invoice_id ON invoice_items (invoice_id);
     CREATE INDEX IF NOT EXISTS idx_stock_movements_created_at ON stock_movements (created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_stock_movements_product_id ON stock_movements (product_id);
+    CREATE INDEX IF NOT EXISTS idx_purchases_created_at ON purchases (created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_purchase_items_purchase_id ON purchase_items (purchase_id);
     CREATE INDEX IF NOT EXISTS idx_recovery_tokens_hash ON account_recovery_tokens (token_hash);
   `);
 

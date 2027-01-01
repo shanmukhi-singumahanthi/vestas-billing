@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from 
 import {
   LayoutDashboard,
   ShoppingCart,
+  PackagePlus,
   FileText,
   Pill,
   Boxes,
@@ -41,6 +42,7 @@ import {
 import LoginView from './components/LoginView';
 import DashboardView from './components/DashboardView';
 import BillingView from './components/BillingView';
+import PurchaseView from './components/PurchaseView';
 import InvoiceModal, { VestasLogo } from './components/InvoiceModal';
 import InvoicesView from './components/InvoicesView';
 import ProductsView from './components/ProductsView';
@@ -54,7 +56,8 @@ const InstallAppModal = lazy(() => import('./components/InstallAppModal'));
 
 const NAV_ITEMS = [
   { id: 'dashboard', label: 'Owner Dashboard', shortLabel: 'Home', icon: LayoutDashboard, ownerOnly: true },
-  { id: 'billing', label: 'New Bill (POS)', shortLabel: 'POS Bill', icon: ShoppingCart },
+  { id: 'billing', label: 'Sale (New Bill)', shortLabel: 'Sale', icon: ShoppingCart },
+  { id: 'purchase', label: 'Purchase (Stock In)', shortLabel: 'Purchase', icon: PackagePlus },
   { id: 'invoices', label: 'Invoices & Reprint', shortLabel: 'Invoices', icon: FileText },
   { id: 'products', label: 'Medicines & Batches', shortLabel: 'Medicines', icon: Pill },
   { id: 'inventory', label: 'Inventory & Stock', shortLabel: 'Stock', icon: Boxes },
@@ -776,7 +779,7 @@ export default function App() {
 
           <main
             className={`p-2.5 sm:p-4 lg:p-5 w-full mx-auto flex-1 ${
-              activeTab === 'billing' ? 'max-w-full' : 'max-w-[1600px]'
+              activeTab === 'billing' || activeTab === 'purchase' ? 'max-w-full' : 'max-w-[1600px]'
             }`}
           >
           <Suspense
@@ -805,6 +808,15 @@ export default function App() {
                 settings={settings}
                 onBillCreated={handleBillCreated}
                 onPreviewInvoice={setSelectedInvoice}
+                onRefresh={fetchAllCoreData}
+                user={user}
+              />
+            )}
+
+            {activeTab === 'purchase' && (
+              <PurchaseView
+                products={products}
+                settings={settings}
                 onRefresh={fetchAllCoreData}
                 user={user}
               />

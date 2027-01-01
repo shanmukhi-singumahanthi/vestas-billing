@@ -4150,6 +4150,403 @@ app.get('/api/payments/pending-summary', authenticateToken, async (req, res) => 
 });
 
 // ==========================================
+// 7B. SUPPLIER PURCHASES (STOCK INWARD BILLS)
+// ==========================================
+app.get('/api/purchases', authenticateToken, async (req, res) => {
+  try {
+    const db = await getDb();
+    const purchRes = await db.query(
+      'SELECT * FROM purchases ORDER BY purchase_date DESC, id DESC LIMIT 300'
+    );
+    const purchases = purchRes.rows;
+    if (purchases.length === 0) return res.json([]);
+
+    const ids = purchases.map((p) => p.id);
+    const itemsRes = await db.query(
+      'SELECT * FROM purchase_items WHERE purchase_id = ANY($1::int[]) ORDER BY id ASC',
+      [ids]
+    );
+    const itemsByPurchase = new Map();
+    for (const it of itemsRes.rows) {
+      if (!itemsByPurchase.has(it.purchase_id)) itemsByPurchase.set(it.purchase_id, []);
+      itemsByPurchase.get(it.purchase_id).push(it);
+    }
+
+    const enriched = purchases.map((p) => ({
+      ...p,
+      items: itemsByPurchase.get(p.id) || [],
+    }));
+    res.json(enriched);
+  } catch (err) {
+    console.error('Get purchases error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/purchases', authenticateToken, async (req, res) => {
+  try {
+    const {
+      purchase_number,
+      supplier_name,
+      supplier_phone = '',
+      supplier_gstin = '',
+      payment_method = 'Credit',
+      payment_status,
+      amount_paid,
+      notes = '',
+      purchase_date,
+      items = [],
+    } = req.body;
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'Add at least one medicine to save a purchase bill.' });
+    }
+
+    const db = await getDb();
+    const performer = req.user.fullName || req.user.username;
+
+    const savedPurchase = await db.transaction(async (tx) => {
+      const cleanPurchaseNo =
+        (purchase_number || '').trim() || `PUR-${Date.now().toString().slice(-6)}`;
+      const cleanSupplier = (supplier_name || '').trim() || 'Supplier';
+      const purchDateIso = purchase_date ? new Date(purchase_date).toISOString() : new Date().toISOString();
+
+      let subtotal = 0;
+      let taxAmount = 0;
+      let totalUnits = 0;
+      const prepared = [];
+
+      for (const rawItem of items) {
+        const cleanName = String(rawItem.product_name || rawItem.name || '').trim();
+        if (!cleanName) continue;
+
+        const qty = Math.max(0, parseInt(rawItem.quantity || 0, 10));
+        const freeQty = Math.max(0, parseInt(rawItem.free_quantity || 0, 10));
+        const addStockQty = qty + freeQty;
+        if (addStockQty <= 0) {
+          throw new Error(`Enter Qty or Free units for "${cleanName}".`);
+        }
+
+        const cleanBatch =
+          String(rawItem.batch_number || '').trim() || `BAT-${Date.now().toString().slice(-5)}`;
+        const expDate = String(rawItem.expiry_date || '2028-06-30').trim() || '2028-06-30';
+        const pts = Math.max(0, parseFloat(rawItem.purchase_price || 0) || 0);
+        const ptr = Math.max(0, parseFloat(rawItem.selling_price ?? rawItem.ptr ?? pts) || 0);
+        const mrp = Math.max(0, parseFloat(rawItem.mrp ?? ptr) || 0);
+        const gstPct = Math.max(0, parseFloat(rawItem.gst_percentage ?? 5) || 0);
+        const packSize = String(rawItem.pack_size || '1*10').trim();
+        const hsn = String(rawItem.hsn_code || '3004').trim();
+        const sku =
+          String(rawItem.sku || '').trim() ||
+          `VP-${cleanName.replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase()}`;
+
+        const taxable = +(pts * qty).toFixed(2);
+        const gstAmt = +(taxable * (gstPct / 100)).toFixed(2);
+        const lineTotal = +(taxable + gstAmt).toFixed(2);
+
+        subtotal += taxable;
+        taxAmount += gstAmt;
+        totalUnits += addStockQty;
+
+        // Match existing product batch by (name + batch_number) or product_id
+        let existingProd = null;
+        const matchByNameBatch = await tx.query(
+          'SELECT * FROM products WHERE LOWER(name) = LOWER($1) AND LOWER(batch_number) = LOWER($2) LIMIT 1',
+          [cleanName, cleanBatch]
+        );
+        if (matchByNameBatch.rows.length > 0) {
+          existingProd = matchByNameBatch.rows[0];
+        } else if (
+          rawItem.product_id &&
+          !String(rawItem.product_id).startsWith('new-') &&
+          !String(rawItem.product_id).startsWith('manual-')
+        ) {
+          const byId = await tx.query('SELECT * FROM products WHERE id = $1', [
+            parseInt(rawItem.product_id, 10),
+          ]);
+          if (
+            byId.rows.length > 0 &&
+            String(byId.rows[0].batch_number || '').toLowerCase() === cleanBatch.toLowerCase()
+          ) {
+            existingProd = byId.rows[0];
+          }
+        }
+
+        let resolvedProductId = null;
+        if (existingProd) {
+          const prevStock = Number(existingProd.stock || 0);
+          const newStock = prevStock + addStockQty;
+          await tx.query(
+            `UPDATE products SET
+              stock = $1,
+              purchase_price = CASE WHEN $2 > 0 THEN $2 ELSE purchase_price END,
+              selling_price = CASE WHEN $3 > 0 THEN $3 ELSE selling_price END,
+              mrp = CASE WHEN $4 > 0 THEN $4 ELSE mrp END,
+              gst_percentage = $5,
+              expiry_date = CASE WHEN $6 <> '' THEN $6 ELSE expiry_date END,
+              updated_at = CURRENT_TIMESTAMP
+             WHERE id = $7`,
+            [newStock, pts, ptr, mrp, gstPct, expDate, existingProd.id]
+          );
+          resolvedProductId = existingProd.id;
+
+          await tx.query(
+            `INSERT INTO stock_movements (
+              product_id, product_name, batch_number, movement_type, quantity_change,
+              previous_stock, new_stock, unit_cost, reference_id, reason, performed_by
+            ) VALUES ($1,$2,$3,'PURCHASE_INWARD',$4,$5,$6,$7,$8,$9,$10)`,
+            [
+              existingProd.id,
+              existingProd.name,
+              existingProd.batch_number,
+              addStockQty,
+              prevStock,
+              newStock,
+              pts,
+              cleanPurchaseNo,
+              `Purchase Bill ${cleanPurchaseNo} from ${cleanSupplier} (Qty: ${qty}${freeQty > 0 ? ` + Free: ${freeQty}` : ''})`,
+              performer,
+            ]
+          );
+        } else {
+          const createdProd = await tx.query(
+            `INSERT INTO products (
+              name, sku, hsn_code, category, manufacturer, batch_number,
+              expiry_date, pack_size, purchase_price, selling_price,
+              mrp, gst_percentage, stock, min_stock_level
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+            [
+              cleanName,
+              sku,
+              hsn,
+              String(rawItem.category || 'Tablets').trim(),
+              String(rawItem.manufacturer || cleanSupplier).trim(),
+              cleanBatch,
+              expDate,
+              packSize,
+              pts,
+              ptr,
+              mrp,
+              gstPct,
+              addStockQty,
+              20,
+            ]
+          );
+          const prod = createdProd.rows[0];
+          resolvedProductId = prod.id;
+
+          await tx.query(
+            `INSERT INTO stock_movements (
+              product_id, product_name, batch_number, movement_type, quantity_change,
+              previous_stock, new_stock, unit_cost, reference_id, reason, performed_by
+            ) VALUES ($1,$2,$3,'PURCHASE_INWARD',$4,0,$5,$6,$7,$8,$9)`,
+            [
+              prod.id,
+              prod.name,
+              prod.batch_number,
+              addStockQty,
+              addStockQty,
+              pts,
+              cleanPurchaseNo,
+              `New Batch Purchase Bill ${cleanPurchaseNo} from ${cleanSupplier} (Qty: ${qty}${freeQty > 0 ? ` + Free: ${freeQty}` : ''})`,
+              performer,
+            ]
+          );
+        }
+
+        prepared.push({
+          product_id: resolvedProductId,
+          product_name: cleanName,
+          sku,
+          hsn_code: hsn,
+          batch_number: cleanBatch,
+          expiry_date: expDate,
+          pack_size: packSize,
+          quantity: qty,
+          free_quantity: freeQty,
+          purchase_price: pts,
+          selling_price: ptr,
+          mrp,
+          gst_percentage: gstPct,
+          taxable_amount: taxable,
+          gst_amount: gstAmt,
+          line_total: lineTotal,
+        });
+      }
+
+      if (prepared.length === 0) {
+        throw new Error('No valid medicine items found in purchase bill.');
+      }
+
+      subtotal = +subtotal.toFixed(2);
+      taxAmount = +taxAmount.toFixed(2);
+      const exactTotal = +(subtotal + taxAmount).toFixed(2);
+      const grandTotal = Math.round(exactTotal);
+      const roundOff = +(grandTotal - exactTotal).toFixed(2);
+
+      const paidAmt =
+        amount_paid !== undefined && amount_paid !== '' && amount_paid !== null
+          ? Math.max(0, parseFloat(amount_paid) || 0)
+          : payment_method === 'Credit'
+          ? 0
+          : grandTotal;
+      const balanceDue = Math.max(0, +(grandTotal - paidAmt).toFixed(2));
+      const finalStatus =
+        payment_status ||
+        (balanceDue <= 0 ? 'Paid' : paidAmt > 0 ? 'Partial' : 'Unpaid');
+
+      const pIns = await tx.query(
+        `INSERT INTO purchases (
+          purchase_number, supplier_name, supplier_phone, supplier_gstin,
+          subtotal, tax_amount, round_off, grand_total,
+          payment_method, payment_status, amount_paid, balance_due,
+          total_units, notes, created_by, purchase_date
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
+        [
+          cleanPurchaseNo,
+          cleanSupplier,
+          String(supplier_phone || '').trim(),
+          String(supplier_gstin || '').trim(),
+          subtotal,
+          taxAmount,
+          roundOff,
+          grandTotal,
+          payment_method,
+          finalStatus,
+          paidAmt,
+          balanceDue,
+          totalUnits,
+          String(notes || '').trim(),
+          performer,
+          purchDateIso,
+        ]
+      );
+      const purchaseRow = pIns.rows[0];
+      const savedItems = [];
+
+      for (const pi of prepared) {
+        const itIns = await tx.query(
+          `INSERT INTO purchase_items (
+            purchase_id, product_id, product_name, sku, hsn_code, batch_number,
+            expiry_date, pack_size, quantity, free_quantity, purchase_price,
+            selling_price, mrp, gst_percentage, taxable_amount, gst_amount, line_total
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
+          [
+            purchaseRow.id,
+            pi.product_id,
+            pi.product_name,
+            pi.sku,
+            pi.hsn_code,
+            pi.batch_number,
+            pi.expiry_date,
+            pi.pack_size,
+            pi.quantity,
+            pi.free_quantity,
+            pi.purchase_price,
+            pi.selling_price,
+            pi.mrp,
+            pi.gst_percentage,
+            pi.taxable_amount,
+            pi.gst_amount,
+            pi.line_total,
+          ]
+        );
+        savedItems.push(itIns.rows[0]);
+      }
+
+      await tx.query(
+        `INSERT INTO audit_logs (action_type, entity_type, entity_id, description, performed_by)
+         VALUES ('CREATE_PURCHASE', 'PURCHASE', $1, $2, $3)`,
+        [
+          cleanPurchaseNo,
+          `Recorded Purchase Bill ${cleanPurchaseNo} from ${cleanSupplier} — ₹${grandTotal} (+${totalUnits} units added to stock)`,
+          performer,
+        ]
+      );
+
+      purchaseRow.items = savedItems;
+      return purchaseRow;
+    });
+
+    res.status(201).json(savedPurchase);
+  } catch (err) {
+    console.error('Create purchase error:', err);
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/purchases/:id', authenticateToken, requireOwner, async (req, res) => {
+  try {
+    const db = await getDb();
+    const purchaseId = parseInt(req.params.id, 10);
+    const performer = req.user.fullName || req.user.username;
+
+    const deleted = await db.transaction(async (tx) => {
+      const pRes = await tx.query('SELECT * FROM purchases WHERE id = $1', [purchaseId]);
+      if (pRes.rows.length === 0) return null;
+      const purch = pRes.rows[0];
+      const itemsRes = await tx.query('SELECT * FROM purchase_items WHERE purchase_id = $1', [
+        purchaseId,
+      ]);
+
+      for (const item of itemsRes.rows) {
+        if (!item.product_id) continue;
+        const prodRes = await tx.query('SELECT * FROM products WHERE id = $1', [item.product_id]);
+        if (prodRes.rows.length === 0) continue;
+        const prod = prodRes.rows[0];
+        const prevStock = Number(prod.stock || 0);
+        const reverseQty = Math.max(0, Number(item.quantity || 0) + Number(item.free_quantity || 0));
+        const newStock = Math.max(0, prevStock - reverseQty);
+        await tx.query(
+          'UPDATE products SET stock = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+          [newStock, prod.id]
+        );
+        if (reverseQty > 0) {
+          await tx.query(
+            `INSERT INTO stock_movements (
+              product_id, product_name, batch_number, movement_type, quantity_change,
+              previous_stock, new_stock, unit_cost, reference_id, reason, performed_by
+            ) VALUES ($1,$2,$3,'PURCHASE_CANCEL_REVERSAL',$4,$5,$6,$7,$8,$9,$10)`,
+            [
+              prod.id,
+              item.product_name || prod.name,
+              item.batch_number || prod.batch_number,
+              -reverseQty,
+              prevStock,
+              newStock,
+              Number(item.purchase_price || prod.purchase_price || 0),
+              purch.purchase_number,
+              `Reversed stock after deleting Purchase Bill ${purch.purchase_number}`,
+              performer,
+            ]
+          );
+        }
+      }
+
+      await tx.query('DELETE FROM purchases WHERE id = $1', [purchaseId]);
+      await tx.query(
+        `INSERT INTO audit_logs (action_type, entity_type, entity_id, description, performed_by)
+         VALUES ('DELETE_PURCHASE', 'PURCHASE', $1, $2, $3)`,
+        [
+          purch.purchase_number,
+          `Deleted Purchase Bill ${purch.purchase_number} (${purch.supplier_name}) and reversed stock`,
+          performer,
+        ]
+      );
+      return purch;
+    });
+
+    if (!deleted) {
+      return res.status(404).json({ error: 'Purchase bill not found.' });
+    }
+    res.json({ deleted: true, id: purchaseId, purchase_number: deleted.purchase_number });
+  } catch (err) {
+    console.error('Delete purchase error:', err);
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ==========================================
 // 8. INVENTORY MOVEMENTS & AUDIT LOGS
 // ==========================================
 app.get('/api/inventory/movements', authenticateToken, async (req, res) => {
