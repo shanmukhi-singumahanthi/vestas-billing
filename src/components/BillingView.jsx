@@ -165,6 +165,13 @@ export default function BillingView({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
 
+  // Inline Medicine Name Search inside Bill Table + Live Medicine Stock Header Display
+  const [newRowMedQuery, setNewRowMedQuery] = useState('');
+  const [activeMedPicker, setActiveMedPicker] = useState(null); // { rowUid: 'NEW' | string, query: string, rect: { top, left, width } }
+  const [medHighlightIdx, setMedHighlightIdx] = useState(0);
+  const [focusedMedName, setFocusedMedName] = useState('');
+  const [showStockHistoryTable, setShowStockHistoryTable] = useState(false);
+
   // Cart items (persisted across tab switches so checking Inventory/Stock never clears the cart!)
   const [cart, setCart] = useState(() => (Array.isArray(initialDraft?.cart) ? initialDraft.cart : []));
 
@@ -508,6 +515,130 @@ export default function BillingView({
     }
     return out;
   }, [indexedProducts, deferredSearchQuery, selectedCategory]);
+
+  // Inline autocomplete matches when typing directly inside the MEDICINE NAME column
+  const inlineMedMatches = useMemo(() => {
+    const q = (activeMedPicker?.query || '').trim().toLowerCase();
+    if (!activeMedPicker) return [];
+    const list = [];
+    for (let i = 0; i < indexedProducts.length; i++) {
+      const { product: p, searchBlob } = indexedProducts[i];
+      if (q && !searchBlob.includes(q)) continue;
+      list.push(p);
+    }
+    const rank = (p) => {
+      const name = (p.name || '').toLowerCase();
+      const sku = (p.sku || '').toLowerCase();
+      const inStockPenalty = Number(p.stock || 0) > 0 ? 0 : 10;
+      if (!q) return inStockPenalty;
+      if (sku === q || name === q) return inStockPenalty + 0;
+      if (sku.startsWith(q) || name.startsWith(q)) return inStockPenalty + 1;
+      return inStockPenalty + 2;
+    };
+    return list
+      .sort((a, b) => rank(a) - rank(b) || (a.name || '').localeCompare(b.name || ''))
+      .slice(0, 30);
+  }, [indexedProducts, activeMedPicker]);
+
+  const openMedPickerForInput = (rowUid, query, inputEl) => {
+    if (!inputEl) return;
+    const r = inputEl.getBoundingClientRect();
+    const dropdownWidth = Math.min(Math.max(r.width, 420), window.innerWidth - 24);
+    const left = Math.max(12, Math.min(r.left, window.innerWidth - dropdownWidth - 12));
+    const spaceBelow = window.innerHeight - r.bottom;
+    const top = spaceBelow >= 220 ? r.bottom + 4 : Math.max(12, r.top - 280);
+    setActiveMedPicker({
+      rowUid,
+      query,
+      rect: { top, left, width: dropdownWidth },
+    });
+    setMedHighlightIdx(0);
+  };
+
+  const handleSelectInlineMedicine = (product) => {
+    if (!product) return;
+    setFocusedMedName(product.name || '');
+    if (activeMedPicker?.rowUid && activeMedPicker.rowUid !== 'NEW') {
+      switchCartRowBatch(activeMedPicker.rowUid, product);
+    } else {
+      addProductBatchToBill(product);
+      setNewRowMedQuery('');
+    }
+    setActiveMedPicker(null);
+    setMedHighlightIdx(0);
+  };
+
+  // Live Stock Display for the Particular Medicine being searched or billed (shown right above table!)
+  const activeMedicineStockPanel = useMemo(() => {
+    let targetName = '';
+    let highlightProd = null;
+
+    if (activeMedPicker && inlineMedMatches.length > 0) {
+      highlightProd = inlineMedMatches[medHighlightIdx] || inlineMedMatches[0];
+      targetName = highlightProd?.name || '';
+    } else if (focusedMedName) {
+      targetName = focusedMedName;
+    } else if (cart.length > 0) {
+      targetName = cart[cart.length - 1]?.product_name || '';
+    }
+
+    const normKey = normalizeMedicineKey(targetName);
+    if (!normKey) return null;
+
+    const allRelatedBatches = products.filter((p) => normalizeMedicineKey(p.name) === normKey);
+    if (allRelatedBatches.length === 0) return null;
+
+    const breakdown = stockBreakdownByNormName.get(normKey);
+    const primaryProd = highlightProd || allRelatedBatches[0];
+    const codes = [...new Set(allRelatedBatches.map((p) => p.sku).filter(Boolean))].join(', ');
+
+    const relatedIds = new Set(allRelatedBatches.map((p) => Number(p.id)));
+    const relatedSkus = new Set(
+      allRelatedBatches.map((p) => String(p.sku || '').trim().toLowerCase()).filter(Boolean)
+    );
+
+    const previouslyBilled = [];
+    let totalPreviouslyBilledQty = 0;
+    for (const inv of invoices) {
+      for (const it of inv.items || []) {
+        const itNorm = normalizeMedicineKey(it.product_name);
+        const itSku = String(it.sku || '').trim().toLowerCase();
+        if (
+          (it.product_id && relatedIds.has(Number(it.product_id))) ||
+          (itSku && relatedSkus.has(itSku)) ||
+          itNorm === normKey
+        ) {
+          const qty = Number(it.quantity || 0);
+          totalPreviouslyBilledQty += qty;
+          previouslyBilled.push({
+            invoiceId: inv.id,
+            invoiceNumber: inv.invoice_number,
+            date: inv.created_at,
+            customerName: inv.customer_name || 'Walk-in Customer',
+            batchNumber: it.batch_number || '-',
+            quantity: qty,
+            freeQty: Number(it.free_quantity || 0),
+            unitPrice: Number(it.unit_price || 0),
+            lineTotal: Number(it.line_total || 0),
+          });
+        }
+      }
+    }
+
+    return {
+      title: primaryProd.name,
+      codes,
+      primaryProd,
+      batches: [...(breakdown?.oldBatches || []), ...(breakdown?.newBatches || [])],
+      oldStockQty: breakdown ? breakdown.oldStockQty : 0,
+      newStockQty: breakdown ? breakdown.newStockQty : Number(primaryProd.stock || 0),
+      totalStockQty: breakdown ? breakdown.totalStockQty : Number(primaryProd.stock || 0),
+      previouslyBilled: previouslyBilled.slice(0, 8),
+      totalPreviouslyBilledCount: previouslyBilled.length,
+      totalPreviouslyBilledQty,
+      lastBilledRate: previouslyBilled.length > 0 ? previouslyBilled[0].unitPrice : null,
+    };
+  }, [activeMedPicker, inlineMedMatches, medHighlightIdx, focusedMedName, cart, products, stockBreakdownByNormName, invoices]);
 
   // Selected Customer Object (for pending due badge)
   const selectedCustomerObj = useMemo(() => {
@@ -1303,7 +1434,7 @@ export default function BillingView({
     }
   };
 
-  const showSearchResultsGrid = Boolean(searchQuery.trim() || showMedicineCatalog);
+  const showSearchResultsGrid = Boolean(showMedicineCatalog);
 
   return (
     <div
@@ -1870,47 +2001,58 @@ export default function BillingView({
             </div>
           )}
 
-          {/* MEDICINE SEARCH BAR & MULTI-BATCH SELECTOR (Right Above Line Items Table) */}
+          {/* PARTICULAR MEDICINE STOCK DISPLAY BAR & QUICK ACTIONS (Search happens directly inside Medicine Name column below!) */}
           <div className="rounded-xl border border-sky-200/90 bg-slate-50/80 overflow-hidden">
             <div className="p-3 sm:p-3.5 space-y-2.5">
-              <div className="flex flex-col lg:flex-row lg:items-center gap-2.5">
-                <div className="flex items-center gap-2 shrink-0">
-                  <Layers className="w-4 h-4 text-sky-600 shrink-0" />
-                  <span className="text-xs sm:text-sm font-bold text-slate-900">
-                    Search Medicine ({filteredProducts.length})
-                  </span>
-                </div>
-
-                <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && searchQuery.trim()) {
-                        e.preventDefault();
-                        const topMatch = filteredProducts.find((p) => Number(p.stock) > 0);
-                        if (topMatch) {
-                          addProductBatchToBill(topMatch);
-                          setSearchQuery('');
-                        }
-                      }
-                    }}
-                    placeholder="Type medicine name, code (SKU), or batch — see Old/New Stock & press Enter to add..."
-                    className="w-full pl-10 pr-8 py-2 text-xs sm:text-sm bg-white rounded-xl border border-slate-300 focus:border-sky-600 focus:ring-2 focus:ring-sky-100 outline-none"
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchQuery('')}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                      title="Clear search"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                {activeMedicineStockPanel ? (
+                  <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Package className="w-4 h-4 text-sky-600 shrink-0" />
+                      <span className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+                        {activeMedicineStockPanel.title}
+                      </span>
+                      {activeMedicineStockPanel.codes && (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[10px] font-bold shrink-0">
+                          {activeMedicineStockPanel.codes}
+                        </span>
+                      )}
+                    </div>
+                    <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 border border-amber-200 text-[11px] font-extrabold shrink-0">
+                      Old Stock: {activeMedicineStockPanel.oldStockQty}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-900 border border-emerald-200 text-[11px] font-extrabold shrink-0">
+                      New Stock: {activeMedicineStockPanel.newStockQty}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-lg bg-sky-100 text-sky-900 border border-sky-200 text-[11px] font-extrabold shrink-0">
+                      Total Stock: {activeMedicineStockPanel.totalStockQty}
+                    </span>
+                    <span className="px-2 py-1 rounded-lg bg-white text-slate-700 border border-slate-200 text-[11px] font-semibold shrink-0">
+                      {!isWorker && `PTS ${formatCurrency(activeMedicineStockPanel.primaryProd.purchase_price, symbol)} • `}
+                      PTR {formatCurrency(activeMedicineStockPanel.primaryProd.selling_price, symbol)} • MRP {formatCurrency(activeMedicineStockPanel.primaryProd.mrp, symbol)}
+                    </span>
+                    {activeMedicineStockPanel.totalPreviouslyBilledCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowStockHistoryTable((prev) => !prev)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-[11px] font-bold cursor-pointer shrink-0"
+                      >
+                        <History className="w-3 h-3" />
+                        <span>
+                          Billed Before: {activeMedicineStockPanel.totalPreviouslyBilledQty} ({activeMedicineStockPanel.totalPreviouslyBilledCount})
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 text-xs text-slate-600 flex-1 min-w-0">
+                    <Layers className="w-4 h-4 text-sky-600 shrink-0" />
+                    <span className="font-bold text-slate-900">Medicine Stock ({products.length} batches):</span>
+                    <span className="text-slate-500 truncate">
+                      Type directly in the <strong>Medicine Name</strong> box below to search &amp; view its live Old / New Stock
+                    </span>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                   <button
@@ -1949,23 +2091,102 @@ export default function BillingView({
                 </div>
               </div>
 
-              {/* Category Filter Strip (visible when browsing or searching) */}
+              {/* Optional expandable Previously Billed History for active medicine */}
+              {showStockHistoryTable &&
+                activeMedicineStockPanel &&
+                activeMedicineStockPanel.previouslyBilled.length > 0 && (
+                  <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                    <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                        <History className="w-3.5 h-3.5 text-sky-600" />
+                        Previously Billed History — {activeMedicineStockPanel.title}
+                      </span>
+                      {activeMedicineStockPanel.lastBilledRate !== null && (
+                        <span className="text-[11px] font-bold text-emerald-700">
+                          Last Billed Rate: {formatCurrency(activeMedicineStockPanel.lastBilledRate, symbol)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="overflow-x-auto max-h-36 overflow-y-auto">
+                      <table className="w-full text-[11px] text-left">
+                        <thead className="bg-slate-50/80 text-slate-500 border-b border-slate-200">
+                          <tr>
+                            <th className="py-1.5 px-2.5 font-semibold">Invoice No</th>
+                            <th className="py-1.5 px-2 font-semibold">Date</th>
+                            <th className="py-1.5 px-2 font-semibold">Customer</th>
+                            <th className="py-1.5 px-2 font-semibold">Batch</th>
+                            <th className="py-1.5 px-2 font-semibold text-center">Qty</th>
+                            <th className="py-1.5 px-2 font-semibold text-right">Billed Rate</th>
+                            <th className="py-1.5 px-2.5 font-semibold text-right">Line Total</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {activeMedicineStockPanel.previouslyBilled.map((b, i) => (
+                            <tr key={`${b.invoiceId}-${i}`} className="hover:bg-slate-50">
+                              <td className="py-1.5 px-2.5 font-bold text-sky-700">{b.invoiceNumber}</td>
+                              <td className="py-1.5 px-2 text-slate-600 whitespace-nowrap">
+                                {formatDateShort(b.date)}
+                              </td>
+                              <td className="py-1.5 px-2 font-semibold text-slate-800 max-w-[180px] truncate">
+                                {b.customerName}
+                              </td>
+                              <td className="py-1.5 px-2 font-mono text-slate-700">{b.batchNumber}</td>
+                              <td className="py-1.5 px-2 text-center font-bold text-slate-900">
+                                {b.quantity}
+                                {b.freeQty > 0 ? ` (+${b.freeQty})` : ''}
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-bold text-emerald-700">
+                                {formatCurrency(b.unitPrice, symbol)}
+                              </td>
+                              <td className="py-1.5 px-2.5 text-right font-semibold text-slate-800">
+                                {formatCurrency(b.lineTotal, symbol)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+              {/* Category Filter & Catalog Search (only when Browse All is toggled open) */}
               {showSearchResultsGrid && (
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                  {categories.map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setSelectedCategory(cat)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-medium shrink-0 transition cursor-pointer ${
-                        selectedCategory === cat
-                          ? 'bg-sky-600 text-white'
-                          : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
-                      }`}
-                    >
-                      {cat}
-                    </button>
-                  ))}
+                <div className="space-y-2 pt-1 border-t border-slate-200/80">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Filter full catalog by name, batch, or SKU..."
+                      className="w-full pl-9 pr-8 py-1.5 text-xs bg-white rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                    {categories.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setSelectedCategory(cat)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-medium shrink-0 transition cursor-pointer ${
+                          selectedCategory === cat
+                            ? 'bg-sky-600 text-white'
+                            : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -2352,14 +2573,7 @@ export default function BillingView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {calculations.computedItems.length === 0 ? (
-                    <tr>
-                      <td colSpan={12} className="py-12 text-center text-slate-400">
-                        Type a medicine name or code in the search bar above, or click &quot;Browse All&quot; to add medicines to this bill.
-                      </td>
-                    </tr>
-                  ) : (
-                    calculations.computedItems.map((item) => {
+                  {calculations.computedItems.map((item) => {
                       const ptsQuickVal =
                         item.purchase_price !== '' && Number(item.purchase_price) > 0
                           ? item.purchase_price
@@ -2400,10 +2614,48 @@ export default function BillingView({
                           <input
                             type="text"
                             value={item.product_name}
-                            onChange={(e) =>
-                              updateCartItem(item.row_uid, 'product_name', e.target.value)
+                            onFocus={(e) => {
+                              setFocusedMedName(item.product_name || '');
+                              openMedPickerForInput(item.row_uid, item.product_name, e.currentTarget);
+                            }}
+                            onBlur={() =>
+                              setTimeout(
+                                () =>
+                                  setActiveMedPicker((prev) =>
+                                    prev?.rowUid === item.row_uid ? null : prev
+                                  ),
+                                180
+                              )
                             }
-                            className="w-full px-2 py-1 font-bold text-slate-900 rounded-lg border border-slate-200 focus:border-sky-600 outline-none"
+                            onChange={(e) => {
+                              updateCartItem(item.row_uid, 'product_name', e.target.value);
+                              setFocusedMedName(e.target.value);
+                              openMedPickerForInput(item.row_uid, e.target.value, e.currentTarget);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'ArrowDown' && inlineMedMatches.length > 0) {
+                                e.preventDefault();
+                                setMedHighlightIdx((prev) => (prev + 1) % inlineMedMatches.length);
+                              } else if (e.key === 'ArrowUp' && inlineMedMatches.length > 0) {
+                                e.preventDefault();
+                                setMedHighlightIdx(
+                                  (prev) => (prev - 1 + inlineMedMatches.length) % inlineMedMatches.length
+                                );
+                              } else if (
+                                e.key === 'Enter' &&
+                                activeMedPicker?.rowUid === item.row_uid &&
+                                inlineMedMatches.length > 0
+                              ) {
+                                e.preventDefault();
+                                const chosen =
+                                  inlineMedMatches[medHighlightIdx] || inlineMedMatches[0];
+                                if (chosen) handleSelectInlineMedicine(chosen);
+                              } else if (e.key === 'Escape') {
+                                setActiveMedPicker(null);
+                              }
+                            }}
+                            placeholder="Type medicine name or code to search..."
+                            className="w-full px-2 py-1 font-bold text-slate-900 rounded-lg border border-slate-200 focus:border-sky-600 focus:ring-2 focus:ring-sky-100 outline-none"
                           />
                           <div className="flex flex-wrap items-center gap-1 mt-1 pl-0.5 text-[10px]">
                             <span className="text-slate-500 font-semibold">
@@ -2639,12 +2891,172 @@ export default function BillingView({
                         </td>
                       </tr>
                     );
-                    })
-                  )}
+                    })}
+
+                  {/* ALWAYS-READY INLINE MEDICINE SEARCH ROW (Type right inside Medicine Name & press Enter!) */}
+                  <tr className="bg-sky-50/40 hover:bg-sky-50/70">
+                    <td className="py-2.5 px-2.5">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-sky-600 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={newRowMedQuery}
+                          onFocus={(e) =>
+                            openMedPickerForInput('NEW', newRowMedQuery, e.currentTarget)
+                          }
+                          onBlur={() =>
+                            setTimeout(
+                              () =>
+                                setActiveMedPicker((prev) =>
+                                  prev?.rowUid === 'NEW' ? null : prev
+                                ),
+                              180
+                            )
+                          }
+                          onChange={(e) => {
+                            setNewRowMedQuery(e.target.value);
+                            openMedPickerForInput('NEW', e.target.value, e.currentTarget);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'ArrowDown' && inlineMedMatches.length > 0) {
+                              e.preventDefault();
+                              setMedHighlightIdx((prev) => (prev + 1) % inlineMedMatches.length);
+                            } else if (e.key === 'ArrowUp' && inlineMedMatches.length > 0) {
+                              e.preventDefault();
+                              setMedHighlightIdx(
+                                (prev) =>
+                                  (prev - 1 + inlineMedMatches.length) % inlineMedMatches.length
+                              );
+                            } else if (e.key === 'Enter' && inlineMedMatches.length > 0) {
+                              e.preventDefault();
+                              const chosen =
+                                inlineMedMatches[medHighlightIdx] ||
+                                inlineMedMatches.find((p) => Number(p.stock) > 0) ||
+                                inlineMedMatches[0];
+                              if (chosen) handleSelectInlineMedicine(chosen);
+                            } else if (e.key === 'Escape') {
+                              setActiveMedPicker(null);
+                            }
+                          }}
+                          placeholder="+ Type medicine name, code, or batch & press Enter..."
+                          className="w-full pl-8 pr-7 py-1.5 font-semibold text-slate-900 rounded-lg border-2 border-dashed border-sky-400 bg-white focus:border-solid focus:border-sky-600 focus:ring-2 focus:ring-sky-100 outline-none"
+                        />
+                        {newRowMedQuery && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setNewRowMedQuery('');
+                              setActiveMedPicker(null);
+                            }}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                    <td
+                      colSpan={(!isWorker ? 1 : 0) + (enableGst ? 1 : 0) + 9}
+                      className="py-2.5 px-3 text-[11px] text-slate-400 italic"
+                    >
+                      Type medicine name or code in the box on the left — live Old/New Stock appears above &amp; press <strong className="text-sky-700 not-italic">Enter</strong> to add to bill
+                    </td>
+                  </tr>
                 </tbody>
               </table>
             </div>
           </div>
+
+          {/* Unclipped Floating Autocomplete Dropdown for Inline Medicine Name Search */}
+          {activeMedPicker && (activeMedPicker.query.trim() || activeMedPicker.rowUid === 'NEW') && (
+            <div
+              style={{
+                position: 'fixed',
+                top: `${activeMedPicker.rect.top}px`,
+                left: `${activeMedPicker.rect.left}px`,
+                width: `${activeMedPicker.rect.width}px`,
+              }}
+              className="z-50 bg-white border border-sky-300 rounded-xl shadow-2xl max-h-72 overflow-y-auto divide-y divide-slate-100"
+            >
+              {inlineMedMatches.length === 0 ? (
+                <div className="px-3.5 py-4 text-xs text-slate-400 text-center">
+                  No medicine matched &quot;{activeMedPicker.query}&quot;. Click &quot;+ Manual&quot; above to enter it directly.
+                </div>
+              ) : (
+                inlineMedMatches.map((p, idx) => {
+                  const isHighlighted = idx === medHighlightIdx;
+                  const outOfStock = Number(p.stock || 0) <= 0;
+                  const sb = stockBreakdownByNormName.get(normalizeMedicineKey(p.name));
+                  const role = sb?.batchRoleById?.get(Number(p.id));
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onMouseEnter={() => setMedHighlightIdx(idx)}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        handleSelectInlineMedicine(p);
+                      }}
+                      className={`w-full text-left px-3 py-2 text-xs transition cursor-pointer ${
+                        isHighlighted ? 'bg-sky-100/90' : 'hover:bg-sky-50'
+                      } ${outOfStock ? 'opacity-60' : ''}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                          <span className="font-extrabold text-slate-900 truncate">{p.name}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 font-mono text-[10px] font-bold">
+                            {p.batch_number}
+                          </span>
+                          {role === 'OLD' && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200 text-[9px] font-extrabold">
+                              OLD STOCK
+                            </span>
+                          )}
+                          {role === 'NEW' && sb?.hasMultipleBatches && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-200 text-[9px] font-extrabold">
+                              NEW STOCK
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${
+                              outOfStock
+                                ? 'bg-red-100 text-red-700'
+                                : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                            }`}
+                          >
+                            {outOfStock ? 'Out of Stock' : `Stock: ${p.stock}`}
+                          </span>
+                          {isHighlighted && (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-600 text-white text-[9px] font-bold">
+                              ↵ Enter
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-500 mt-0.5">
+                        <span>Exp: {p.expiry_date}</span>
+                        {!isWorker && (
+                          <span className="font-semibold text-indigo-700">
+                            PTS: {formatCurrency(p.purchase_price, symbol)}
+                          </span>
+                        )}
+                        <span className="font-bold text-emerald-700">
+                          PTR: {formatCurrency(p.selling_price, symbol)}
+                        </span>
+                        <span className="font-semibold text-slate-700">
+                          MRP: {formatCurrency(p.mrp, symbol)}
+                        </span>
+                        {p.sku && <span className="font-mono">Code: {p.sku}</span>}
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          )}
 
           {/* Live Rate & Margin Guardrail Suggestions */}
           {liveBillHints.length > 0 && (
