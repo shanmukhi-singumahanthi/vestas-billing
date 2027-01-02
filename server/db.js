@@ -165,6 +165,7 @@ async function initializeSchema(db) {
         (SELECT COUNT(*) FROM products) AS products_count,
         (SELECT COUNT(*) FROM account_recovery_tokens WHERE FALSE) AS tokens_ok,
         (SELECT is_active FROM customers LIMIT 1) AS cust_active_ok,
+        (SELECT customer_code IS NOT NULL FROM customers LIMIT 1) AS cust_code_ok,
         (SELECT gemini_api_key IS NOT NULL FROM settings LIMIT 1) AS gemini_col_ok,
         (SELECT landline IS NOT NULL FROM settings LIMIT 1) AS landline_col_ok,
         (SELECT vcs_next_number IS NOT NULL FROM settings LIMIT 1) AS series_cols_ok,
@@ -215,6 +216,7 @@ async function initializeSchema(db) {
         ALTER TABLE settings ADD COLUMN IF NOT EXISTS vcr_next_number INT DEFAULT 1;
         ALTER TABLE settings ADD COLUMN IF NOT EXISTS series_year INT DEFAULT 27;
         ALTER TABLE customers ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE;
+        ALTER TABLE customers ADD COLUMN IF NOT EXISTS customer_code VARCHAR(80) DEFAULT '';
 
         UPDATE settings
         SET phone = '9603033345', landline = '0866-3569652'
@@ -383,6 +385,7 @@ async function initializeSchema(db) {
 
     CREATE TABLE IF NOT EXISTS customers (
       id SERIAL PRIMARY KEY,
+      customer_code VARCHAR(80) DEFAULT '',
       name VARCHAR(200) NOT NULL,
       phone VARCHAR(50) DEFAULT '',
       email VARCHAR(150) DEFAULT '',

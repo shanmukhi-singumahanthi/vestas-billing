@@ -209,10 +209,12 @@ export default function BillingView({
   const [showExtraCustomerFields, setShowExtraCustomerFields] = useState(false);
   const [customerPickerQuery, setCustomerPickerQuery] = useState(() => initialDraft?.customerPickerQuery || '');
   const [showCustomerDropdown, setShowCustomerDropdown] = useState(false);
+  const [customerHighlightIdx, setCustomerHighlightIdx] = useState(0);
 
   // Quick Add New Customer directly from Billing screen
   const [showQuickAddCustomer, setShowQuickAddCustomer] = useState(false);
   const [quickCustomerForm, setQuickCustomerForm] = useState({
+    customer_code: '',
     name: '',
     phone: '',
     email: '',
@@ -538,6 +540,100 @@ export default function BillingView({
   // Out-of-stock alternate batch suggestion
   const [altBatchSuggestion, setAltBatchSuggestion] = useState(null);
 
+  // Old Stock vs New Stock breakdown by normalized medicine name (so every bill row shows Old Stock & New Stock live!)
+  const stockBreakdownByNormName = useMemo(() => {
+    const groups = new Map();
+    for (const p of products) {
+      const key = normalizeMedicineKey(p.name);
+      if (!key) continue;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(p);
+    }
+
+    const result = new Map();
+    const getExpMs = (p) => {
+      const exp = p.expiry_date || '';
+      const ms = exp ? new Date(exp.length === 7 ? `${exp}-28` : exp).getTime() : Number.MAX_SAFE_INTEGER;
+      return isNaN(ms) ? Number.MAX_SAFE_INTEGER : ms;
+    };
+
+    for (const [key, list] of groups.entries()) {
+      const sorted = [...list].sort((a, b) => {
+        const diff = getExpMs(a) - getExpMs(b);
+        if (diff !== 0) return diff;
+        return Number(a.id || 0) - Number(b.id || 0);
+      });
+
+      let oldBatches = [];
+      let newBatches = [];
+      if (sorted.length >= 2) {
+        newBatches = [sorted[sorted.length - 1]];
+        oldBatches = sorted.slice(0, sorted.length - 1);
+      } else {
+        newBatches = sorted;
+        oldBatches = [];
+      }
+
+      const oldStockQty = oldBatches.reduce((s, p) => s + Math.max(0, Number(p.stock || 0)), 0);
+      const newStockQty = newBatches.reduce((s, p) => s + Math.max(0, Number(p.stock || 0)), 0);
+      const batchRoleById = new Map();
+      oldBatches.forEach((p) => batchRoleById.set(Number(p.id), 'OLD'));
+      newBatches.forEach((p) => batchRoleById.set(Number(p.id), oldBatches.length > 0 ? 'NEW' : 'SINGLE'));
+
+      const firstInStockOld = oldBatches.find((p) => Number(p.stock || 0) > 0) || null;
+      const firstInStockNew = newBatches.find((p) => Number(p.stock || 0) > 0) || null;
+
+      result.set(key, {
+        oldBatches,
+        newBatches,
+        oldStockQty,
+        newStockQty,
+        totalStockQty: oldStockQty + newStockQty,
+        batchRoleById,
+        firstInStockOld,
+        firstInStockNew,
+        hasMultipleBatches: sorted.length >= 2,
+      });
+    }
+    return result;
+  }, [products]);
+
+  const switchCartRowBatch = (rowUid, targetBatch) => {
+    if (!targetBatch) return;
+    setError('');
+    const availStock = Number(targetBatch.stock || 0);
+    const ptsVal = Number(targetBatch.purchase_price || 0);
+    const ptrVal = Number(targetBatch.selling_price || 0);
+    const mrpVal = Number(targetBatch.mrp || ptrVal || ptsVal || 0);
+    const unitPriceVal = ptrVal > 0 ? ptrVal : ptsVal;
+
+    setCart((prev) =>
+      prev.map((it) => {
+        if (it.row_uid !== rowUid) return it;
+        const currQty = parseInt(it.quantity, 10) || 1;
+        const cappedQty = availStock > 0 ? Math.min(currQty, availStock) : currQty;
+        return {
+          ...it,
+          product_id: targetBatch.id,
+          client_uid: targetBatch.client_uid || null,
+          product_name: targetBatch.name,
+          sku: targetBatch.sku || it.sku,
+          batch_number: targetBatch.batch_number,
+          expiry_date: targetBatch.expiry_date,
+          available_stock: availStock,
+          quantity: String(cappedQty),
+          purchase_price: String(ptsVal),
+          ptr: String(ptrVal),
+          mrp: String(mrpVal),
+          unit_price: String(unitPriceVal),
+          ref_pts: ptsVal,
+          ref_ptr: ptrVal,
+          ref_mrp: mrpVal,
+        };
+      })
+    );
+  };
+
   const activeCustomers = useMemo(
     () => customers.filter((c) => c.is_active !== false),
     [customers]
@@ -546,20 +642,40 @@ export default function BillingView({
   const filteredPickerCustomers = useMemo(() => {
     const q = customerPickerQuery.trim().toLowerCase();
     if (!q) return activeCustomers.slice(0, 60);
-    return activeCustomers
-      .filter(
-        (c) =>
-          (c.name || '').toLowerCase().includes(q) ||
-          (c.phone || '').toLowerCase().includes(q) ||
-          (c.gstin || '').toLowerCase().includes(q) ||
-          (c.address || '').toLowerCase().includes(q)
-      )
+    const matched = activeCustomers.filter((c) => {
+      const code = (c.customer_code || '').toLowerCase();
+      const name = (c.name || '').toLowerCase();
+      const phone = (c.phone || '').toLowerCase();
+      const gstin = (c.gstin || '').toLowerCase();
+      const address = (c.address || '').toLowerCase();
+      return (
+        code.includes(q) ||
+        name.includes(q) ||
+        phone.includes(q) ||
+        gstin.includes(q) ||
+        address.includes(q)
+      );
+    });
+
+    const rank = (c) => {
+      const code = (c.customer_code || '').toLowerCase();
+      const name = (c.name || '').toLowerCase();
+      if (code && code === q) return 0;
+      if (code && code.startsWith(q)) return 1;
+      if (name.startsWith(q)) return 2;
+      if (code && code.includes(q)) return 3;
+      return 4;
+    };
+
+    return matched
+      .sort((a, b) => rank(a) - rank(b) || (a.name || '').localeCompare(b.name || ''))
       .slice(0, 60);
   }, [activeCustomers, customerPickerQuery]);
 
   const handleSelectExistingCustomer = (custId, directObj = null) => {
     setSelectedCustomerId(custId ? String(custId) : '');
     setShowCustomerDropdown(false);
+    setCustomerHighlightIdx(0);
     if (!custId && !directObj) {
       setCustomerPickerQuery('');
       setCustomerName('');
@@ -572,7 +688,9 @@ export default function BillingView({
     const found = directObj || customers.find((c) => String(c.id) === String(custId));
     if (found) {
       setSelectedCustomerId(String(found.id));
-      setCustomerPickerQuery(found.name || '');
+      setCustomerPickerQuery(
+        found.customer_code ? `${found.customer_code} — ${found.name}` : found.name || ''
+      );
       setCustomerName(found.name || '');
       setCustomerPhone(found.phone || '');
       setCustomerAddress(found.address || '');
@@ -596,6 +714,7 @@ export default function BillingView({
       });
       handleSelectExistingCustomer(created.id, created);
       setQuickCustomerForm({
+        customer_code: '',
         name: '',
         phone: '',
         email: '',
@@ -1439,6 +1558,7 @@ export default function BillingView({
                   onClick={() => {
                     setQuickCustomerError('');
                     setQuickCustomerForm({
+                      customer_code: '',
                       name: customerName || '',
                       phone: customerPhone || '',
                       email: '',
@@ -1468,24 +1588,58 @@ export default function BillingView({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="relative">
                 <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                  Select from Customer List ({activeCustomers.length})
+                  Search Customer by Code or Name ({activeCustomers.length}) — Press Enter
                 </label>
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={customerPickerQuery}
-                    onFocus={() => setShowCustomerDropdown(true)}
+                    onFocus={() => {
+                      setShowCustomerDropdown(true);
+                      setCustomerHighlightIdx(0);
+                    }}
                     onBlur={() => setTimeout(() => setShowCustomerDropdown(false), 180)}
                     onChange={(e) => {
                       setCustomerPickerQuery(e.target.value);
                       setShowCustomerDropdown(true);
+                      setCustomerHighlightIdx(0);
                       if (!e.target.value.trim() && selectedCustomerId) {
                         setSelectedCustomerId('');
                       }
                     }}
-                    placeholder="Search saved customer, phone, GST..."
-                    className="w-full pl-8 pr-7 py-2 text-xs rounded-lg border border-slate-300 bg-white focus:border-sky-600 outline-none"
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setShowCustomerDropdown(true);
+                        setCustomerHighlightIdx((prev) =>
+                          filteredPickerCustomers.length === 0
+                            ? 0
+                            : (prev + 1) % filteredPickerCustomers.length
+                        );
+                      } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setShowCustomerDropdown(true);
+                        setCustomerHighlightIdx((prev) =>
+                          filteredPickerCustomers.length === 0
+                            ? 0
+                            : (prev - 1 + filteredPickerCustomers.length) %
+                              filteredPickerCustomers.length
+                        );
+                      } else if (e.key === 'Enter') {
+                        if (filteredPickerCustomers.length > 0 && customerPickerQuery.trim()) {
+                          e.preventDefault();
+                          const target =
+                            filteredPickerCustomers[customerHighlightIdx] ||
+                            filteredPickerCustomers[0];
+                          if (target) handleSelectExistingCustomer(target.id, target);
+                        }
+                      } else if (e.key === 'Escape') {
+                        setShowCustomerDropdown(false);
+                      }
+                    }}
+                    placeholder="Type customer code (e.g. VJSB, DR KR) or name & press Enter..."
+                    className="w-full pl-8 pr-7 py-2 text-xs font-semibold rounded-lg border border-sky-300 bg-white focus:border-sky-600 focus:ring-2 focus:ring-sky-100 outline-none"
                   />
                   {(customerPickerQuery || selectedCustomerId) && (
                     <button
@@ -1503,7 +1657,7 @@ export default function BillingView({
                 </div>
 
                 {showCustomerDropdown && (
-                  <div className="absolute z-30 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-56 overflow-y-auto divide-y divide-slate-100">
+                  <div className="absolute z-30 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-60 overflow-y-auto divide-y divide-slate-100">
                     <button
                       type="button"
                       onMouseDown={(e) => {
@@ -1516,37 +1670,64 @@ export default function BillingView({
                     </button>
                     {filteredPickerCustomers.length === 0 ? (
                       <div className="px-3 py-3 text-xs text-slate-400 text-center">
-                        No matching customer found. Click &quot;+ Add Customer&quot; above.
+                        No matching customer code or name. Click &quot;+ Add Customer&quot; above.
                       </div>
                     ) : (
-                      filteredPickerCustomers.map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            handleSelectExistingCustomer(c.id, c);
-                          }}
-                          className={`w-full text-left px-3 py-2 text-xs hover:bg-sky-50 transition cursor-pointer ${
-                            String(selectedCustomerId) === String(c.id) ? 'bg-sky-50/80' : ''
-                          }`}
-                        >
-                          <div className="font-bold text-slate-900 truncate">{c.name}</div>
-                          <div className="text-[10px] text-slate-500 flex flex-wrap gap-x-2">
-                            {c.phone && <span>Ph: {c.phone}</span>}
-                            {c.address && <span className="truncate max-w-[160px]">{c.address}</span>}
-                            {c.gstin && <span className="font-mono">{c.gstin}</span>}
-                          </div>
-                        </button>
-                      ))
+                      filteredPickerCustomers.map((c, idx) => {
+                        const isHighlighted = idx === customerHighlightIdx;
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onMouseEnter={() => setCustomerHighlightIdx(idx)}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              handleSelectExistingCustomer(c.id, c);
+                            }}
+                            className={`w-full text-left px-3 py-2 text-xs transition cursor-pointer ${
+                              isHighlighted
+                                ? 'bg-sky-100/90'
+                                : String(selectedCustomerId) === String(c.id)
+                                ? 'bg-sky-50/70'
+                                : 'hover:bg-sky-50'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                {c.customer_code && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200 font-mono text-[10px] font-extrabold shrink-0">
+                                    {c.customer_code}
+                                  </span>
+                                )}
+                                <span className="font-bold text-slate-900 truncate">{c.name}</span>
+                              </div>
+                              {isHighlighted && (
+                                <span className="px-1.5 py-0.5 rounded bg-sky-600 text-white text-[9px] font-bold shrink-0">
+                                  ↵ Enter
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-500 flex flex-wrap gap-x-2 mt-0.5">
+                              {c.phone && <span>Ph: {c.phone}</span>}
+                              {c.address && <span className="truncate max-w-[160px]">{c.address}</span>}
+                              {c.gstin && <span className="font-mono">{c.gstin}</span>}
+                            </div>
+                          </button>
+                        );
+                      })
                     )}
                   </div>
                 )}
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                  Customer Name (Optional — Type Directly)
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1 flex items-center justify-between">
+                  <span>Customer Name (Optional — Type Directly)</span>
+                  {selectedCustomerObj?.customer_code && (
+                    <span className="px-1.5 py-0.2 rounded bg-indigo-100 text-indigo-800 font-mono text-[10px] font-extrabold">
+                      Code: {selectedCustomerObj.customer_code}
+                    </span>
+                  )}
                 </label>
                 <input
                   type="text"
@@ -2191,6 +2372,28 @@ export default function BillingView({
                           : Number(item.ref_ptr || 0) > 0
                           ? String(item.ref_ptr)
                           : '';
+                      const stockInfo = stockBreakdownByNormName.get(
+                        normalizeMedicineKey(item.product_name)
+                      );
+                      const thisRole = stockInfo?.batchRoleById?.get(Number(item.product_id));
+                      const oldStockQty = stockInfo ? stockInfo.oldStockQty : 0;
+                      const newStockQty = stockInfo
+                        ? stockInfo.newStockQty
+                        : Number(item.available_stock || 0);
+                      const switchToOldBatch =
+                        stockInfo?.hasMultipleBatches &&
+                        thisRole !== 'OLD' &&
+                        stockInfo.firstInStockOld &&
+                        Number(stockInfo.firstInStockOld.id) !== Number(item.product_id)
+                          ? stockInfo.firstInStockOld
+                          : null;
+                      const switchToNewBatch =
+                        stockInfo?.hasMultipleBatches &&
+                        thisRole === 'OLD' &&
+                        stockInfo.firstInStockNew &&
+                        Number(stockInfo.firstInStockNew.id) !== Number(item.product_id)
+                          ? stockInfo.firstInStockNew
+                          : null;
                       return (
                       <tr key={item.row_uid} className="hover:bg-slate-50">
                         <td className="py-2 px-2.5">
@@ -2202,8 +2405,52 @@ export default function BillingView({
                             }
                             className="w-full px-2 py-1 font-bold text-slate-900 rounded-lg border border-slate-200 focus:border-sky-600 outline-none"
                           />
-                          <div className="text-[10px] text-slate-400 mt-0.5 pl-1">
-                            Max Avail: {item.available_stock}
+                          <div className="flex flex-wrap items-center gap-1 mt-1 pl-0.5 text-[10px]">
+                            <span className="text-slate-500 font-semibold">
+                              Avail: {item.available_stock}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.2 rounded font-bold border ${
+                                oldStockQty > 0
+                                  ? 'bg-amber-50 text-amber-900 border-amber-200'
+                                  : 'bg-slate-50 text-slate-400 border-slate-200'
+                              }`}
+                            >
+                              Old Stock: {oldStockQty}
+                            </span>
+                            <span className="px-1.5 py-0.2 rounded font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                              New Stock: {newStockQty}
+                            </span>
+                            {thisRole === 'OLD' && (
+                              <span className="px-1 py-0.2 rounded bg-amber-500 text-white font-bold text-[9px]">
+                                BILLING OLD
+                              </span>
+                            )}
+                            {thisRole === 'NEW' && stockInfo?.hasMultipleBatches && (
+                              <span className="px-1 py-0.2 rounded bg-emerald-600 text-white font-bold text-[9px]">
+                                BILLING NEW
+                              </span>
+                            )}
+                            {switchToOldBatch && (
+                              <button
+                                type="button"
+                                onClick={() => switchCartRowBatch(item.row_uid, switchToOldBatch)}
+                                className="px-1.5 py-0.2 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold underline cursor-pointer"
+                                title={`Switch to Old Stock batch ${switchToOldBatch.batch_number} (Exp: ${switchToOldBatch.expiry_date})`}
+                              >
+                                Use Old ({switchToOldBatch.batch_number})
+                              </button>
+                            )}
+                            {switchToNewBatch && (
+                              <button
+                                type="button"
+                                onClick={() => switchCartRowBatch(item.row_uid, switchToNewBatch)}
+                                className="px-1.5 py-0.2 rounded bg-emerald-100 hover:bg-emerald-200 text-emerald-900 font-bold underline cursor-pointer"
+                                title={`Switch to New Stock batch ${switchToNewBatch.batch_number} (Exp: ${switchToNewBatch.expiry_date})`}
+                              >
+                                Use New ({switchToNewBatch.batch_number})
+                              </button>
+                            )}
                           </div>
                         </td>
                         <td className="py-2 px-2 space-y-1">
@@ -2618,18 +2865,35 @@ export default function BillingView({
                   {quickCustomerError}
                 </div>
               )}
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Customer Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={quickCustomerForm.name}
-                  onChange={(e) =>
-                    setQuickCustomerForm({ ...quickCustomerForm, name: e.target.value })
-                  }
-                  placeholder="Pharmacy / Doctor / Customer Name"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Customer Code</label>
+                  <input
+                    type="text"
+                    value={quickCustomerForm.customer_code}
+                    onChange={(e) =>
+                      setQuickCustomerForm({
+                        ...quickCustomerForm,
+                        customer_code: e.target.value.toUpperCase(),
+                      })
+                    }
+                    placeholder="e.g. VJSB"
+                    className="w-full px-3 py-2 rounded-lg border border-indigo-200 font-mono font-bold uppercase focus:border-sky-600 outline-none"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-slate-700 mb-1">Customer Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={quickCustomerForm.name}
+                    onChange={(e) =>
+                      setQuickCustomerForm({ ...quickCustomerForm, name: e.target.value })
+                    }
+                    placeholder="Pharmacy / Doctor / Customer Name"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 focus:border-sky-600 outline-none"
+                  />
+                </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>

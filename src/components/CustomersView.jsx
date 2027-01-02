@@ -36,6 +36,7 @@ import {
 } from '../utils/exportAndPdf';
 
 const EMPTY_CUSTOMER = {
+  customer_code: '',
   name: '',
   phone: '',
   email: '',
@@ -169,6 +170,7 @@ export default function CustomersView({
       if (!search.trim()) return true;
       const q = search.trim().toLowerCase();
       return (
+        (c.customer_code || '').toLowerCase().includes(q) ||
         (c.name || '').toLowerCase().includes(q) ||
         (c.phone || '').toLowerCase().includes(q) ||
         (c.gstin || '').toLowerCase().includes(q) ||
@@ -184,6 +186,7 @@ export default function CustomersView({
       if (!search.trim()) return true;
       const q = search.trim().toLowerCase();
       return (
+        (c.customer_code || '').toLowerCase().includes(q) ||
         (c.name || '').toLowerCase().includes(q) ||
         (c.phone || '').toLowerCase().includes(q) ||
         (c.gstin || '').toLowerCase().includes(q) ||
@@ -201,6 +204,7 @@ export default function CustomersView({
   const openEditModal = (c) => {
     setEditingCustomer(c);
     setFormData({
+      customer_code: c.customer_code || '',
       name: c.name || '',
       phone: c.phone || '',
       email: c.email || '',
@@ -729,7 +733,7 @@ export default function CustomersView({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search by customer name, phone number, or GST number..."
+              placeholder="Search by customer code, name, phone number, or GST number..."
               className="w-full pl-10 pr-4 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:border-sky-600 outline-none"
             />
           </div>
@@ -829,7 +833,12 @@ export default function CustomersView({
                             onClick={() => openCustomerHistory(c)}
                             className="text-left group cursor-pointer"
                           >
-                            <div className="font-bold text-slate-900 group-hover:text-sky-700 text-xs sm:text-sm flex items-center gap-1.5">
+                            <div className="font-bold text-slate-900 group-hover:text-sky-700 text-xs sm:text-sm flex items-center gap-1.5 flex-wrap">
+                              {c.customer_code && (
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-mono text-[10px] font-extrabold">
+                                  {c.customer_code}
+                                </span>
+                              )}
                               <span>{c.name}</span>
                               {isArchived && (
                                 <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[10px] font-semibold">
@@ -1271,7 +1280,21 @@ export default function CustomersView({
                   Editing customer contact details updates the directory profile only — existing invoices, payment records, and billing history are never modified.
                 </div>
               )}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Customer Code
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.customer_code}
+                    onChange={(e) =>
+                      setFormData({ ...formData, customer_code: e.target.value.toUpperCase() })
+                    }
+                    placeholder="e.g. VJSB, DR KR"
+                    className="w-full px-3 py-2 rounded-lg border border-indigo-200 font-mono font-bold uppercase outline-none focus:border-sky-600"
+                  />
+                </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
                     Customer / Pharmacy Name *

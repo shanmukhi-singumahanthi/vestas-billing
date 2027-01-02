@@ -3610,6 +3610,7 @@ app.get('/api/customers', authenticateToken, async (req, res) => {
       const term = q.trim().toLowerCase();
       customers = customers.filter(
         (c) =>
+          (c.customer_code && c.customer_code.toLowerCase().includes(term)) ||
           (c.name && c.name.toLowerCase().includes(term)) ||
           (c.phone && c.phone.toLowerCase().includes(term)) ||
           (c.gstin && c.gstin.toLowerCase().includes(term)) ||
@@ -3698,14 +3699,16 @@ app.get('/api/customers/:id', authenticateToken, async (req, res) => {
 app.post('/api/customers', authenticateToken, async (req, res) => {
   try {
     const db = await getDb();
-    const { name, phone, email, address, gstin, dl_number, balance, notes } = req.body;
+    const { customer_code, code, name, phone, email, address, gstin, dl_number, balance, notes } = req.body;
     if (!name || !String(name).trim()) {
       return res.status(400).json({ error: 'Customer name is required.' });
     }
+    const cleanCode = String(customer_code ?? code ?? '').trim().toUpperCase();
     const result = await db.query(
-      `INSERT INTO customers (name, phone, email, address, gstin, dl_number, balance, notes, is_active)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE) RETURNING *`,
+      `INSERT INTO customers (customer_code, name, phone, email, address, gstin, dl_number, balance, notes, is_active)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,TRUE) RETURNING *`,
       [
+        cleanCode,
         String(name).trim(),
         (phone || '').trim(),
         (email || '').trim(),
@@ -3812,19 +3815,24 @@ app.put('/api/customers/:id', authenticateToken, async (req, res) => {
   try {
     const db = await getDb();
     const custId = parseInt(req.params.id, 10);
-    const { name, phone, email, address, gstin, dl_number, balance, notes } = req.body;
+    const { customer_code, code, name, phone, email, address, gstin, dl_number, balance, notes } = req.body;
     const oldRes = await db.query('SELECT * FROM customers WHERE id = $1', [custId]);
     if (oldRes.rows.length === 0) {
       return res.status(404).json({ error: 'Customer not found.' });
     }
     const oldC = oldRes.rows[0];
+    const nextCode =
+      customer_code !== undefined || code !== undefined
+        ? String(customer_code ?? code ?? '').trim().toUpperCase()
+        : (oldC.customer_code || '');
     // Only updates the customer directory record — never modifies existing invoices or payments
     const result = await db.query(
       `UPDATE customers SET
-        name = $1, phone = $2, email = $3, address = $4, gstin = $5,
-        dl_number = $6, balance = $7, notes = $8, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $9 RETURNING *`,
+        customer_code = $1, name = $2, phone = $3, email = $4, address = $5, gstin = $6,
+        dl_number = $7, balance = $8, notes = $9, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $10 RETURNING *`,
       [
+        nextCode,
         (name ?? oldC.name).trim(),
         (phone ?? oldC.phone).trim(),
         (email ?? oldC.email).trim(),
