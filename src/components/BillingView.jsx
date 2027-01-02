@@ -461,7 +461,8 @@ export default function BillingView({
 
     const indexed = products.map((p) => {
       const nameLower = (p.name || '').toLowerCase();
-      const searchBlob = `${nameLower} ${(p.sku || '').toLowerCase()} ${(p.barcode || '').toLowerCase()} ${(p.batch_number || '').toLowerCase()} ${(p.manufacturer || '').toLowerCase()}`;
+      const skuLower = (p.sku || '').toLowerCase();
+      const searchBlob = `${nameLower} ${skuLower} ${normalizeMedicineKey(p.name)} ${normalizeMedicineKey(p.sku)} ${(p.barcode || '').toLowerCase()} ${(p.batch_number || '').toLowerCase()} ${(p.manufacturer || '').toLowerCase()}`;
       const expStr = p.expiry_date || '';
       const expMs = expStr
         ? new Date(expStr.length === 7 ? `${expStr}-28` : expStr).getTime()
@@ -516,28 +517,33 @@ export default function BillingView({
     return out;
   }, [indexedProducts, deferredSearchQuery, selectedCategory]);
 
-  // Inline autocomplete matches when typing directly inside the MEDICINE NAME column
+  // Inline autocomplete matches when typing directly inside the MEDICINE NAME column (matches Code or Name!)
   const inlineMedMatches = useMemo(() => {
     const q = (activeMedPicker?.query || '').trim().toLowerCase();
+    const qNorm = normalizeMedicineKey(q);
     if (!activeMedPicker) return [];
     const list = [];
     for (let i = 0; i < indexedProducts.length; i++) {
       const { product: p, searchBlob } = indexedProducts[i];
-      if (q && !searchBlob.includes(q)) continue;
+      if (q && !searchBlob.includes(q) && !(qNorm && searchBlob.includes(qNorm))) continue;
       list.push(p);
     }
     const rank = (p) => {
       const name = (p.name || '').toLowerCase();
       const sku = (p.sku || '').toLowerCase();
+      const skuNorm = normalizeMedicineKey(sku);
+      const nameNorm = normalizeMedicineKey(name);
       const inStockPenalty = Number(p.stock || 0) > 0 ? 0 : 10;
       if (!q) return inStockPenalty;
-      if (sku === q || name === q) return inStockPenalty + 0;
-      if (sku.startsWith(q) || name.startsWith(q)) return inStockPenalty + 1;
-      return inStockPenalty + 2;
+      if (sku === q || (qNorm && skuNorm === qNorm)) return inStockPenalty + 0;
+      if (sku.startsWith(q) || (qNorm && skuNorm.startsWith(qNorm))) return inStockPenalty + 1;
+      if (name === q || (qNorm && nameNorm === qNorm)) return inStockPenalty + 2;
+      if (name.startsWith(q) || (qNorm && nameNorm.startsWith(qNorm))) return inStockPenalty + 3;
+      return inStockPenalty + 4;
     };
     return list
       .sort((a, b) => rank(a) - rank(b) || (a.name || '').localeCompare(b.name || ''))
-      .slice(0, 30);
+      .slice(0, 35);
   }, [indexedProducts, activeMedPicker]);
 
   const openMedPickerForInput = (rowUid, query, inputEl) => {
@@ -629,6 +635,8 @@ export default function BillingView({
       title: primaryProd.name,
       codes,
       primaryProd,
+      oldBatches: breakdown?.oldBatches || [],
+      newBatches: breakdown?.newBatches || [primaryProd],
       batches: [...(breakdown?.oldBatches || []), ...(breakdown?.newBatches || [])],
       oldStockQty: breakdown ? breakdown.oldStockQty : 0,
       newStockQty: breakdown ? breakdown.newStockQty : Number(primaryProd.stock || 0),
@@ -2006,50 +2014,109 @@ export default function BillingView({
             <div className="p-3 sm:p-3.5 space-y-2.5">
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
                 {activeMedicineStockPanel ? (
-                  <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <Package className="w-4 h-4 text-sky-600 shrink-0" />
-                      <span className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
-                        {activeMedicineStockPanel.title}
-                      </span>
-                      {activeMedicineStockPanel.codes && (
-                        <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-mono text-[10px] font-bold shrink-0">
-                          {activeMedicineStockPanel.codes}
+                  <div className="flex flex-col gap-1.5 flex-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Package className="w-4 h-4 text-sky-600 shrink-0" />
+                        {activeMedicineStockPanel.codes && (
+                          <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200 font-mono text-[11px] font-extrabold shrink-0">
+                            {activeMedicineStockPanel.codes}
+                          </span>
+                        )}
+                        <span className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+                          {activeMedicineStockPanel.title}
                         </span>
+                      </div>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-lg border text-[11px] font-extrabold shrink-0 ${
+                          activeMedicineStockPanel.totalStockQty > 0
+                            ? 'bg-sky-100 text-sky-900 border-sky-200'
+                            : 'bg-red-100 text-red-700 border-red-200'
+                        }`}
+                      >
+                        Total Avail: {activeMedicineStockPanel.totalStockQty}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-lg bg-white text-slate-700 border border-slate-200 text-[11px] font-semibold shrink-0">
+                        {!isWorker && `PTS ${formatCurrency(activeMedicineStockPanel.primaryProd.purchase_price, symbol)} • `}
+                        PTR {formatCurrency(activeMedicineStockPanel.primaryProd.selling_price, symbol)} • MRP {formatCurrency(activeMedicineStockPanel.primaryProd.mrp, symbol)}
+                      </span>
+                      {activeMedicineStockPanel.totalPreviouslyBilledCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowStockHistoryTable((prev) => !prev)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-[11px] font-bold cursor-pointer shrink-0"
+                        >
+                          <History className="w-3 h-3" />
+                          <span>
+                            Billed Before: {activeMedicineStockPanel.totalPreviouslyBilledQty} ({activeMedicineStockPanel.totalPreviouslyBilledCount})
+                          </span>
+                        </button>
                       )}
                     </div>
-                    <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 border border-amber-200 text-[11px] font-extrabold shrink-0">
-                      Old Stock: {activeMedicineStockPanel.oldStockQty}
-                    </span>
-                    <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-900 border border-emerald-200 text-[11px] font-extrabold shrink-0">
-                      New Stock: {activeMedicineStockPanel.newStockQty}
-                    </span>
-                    <span className="px-2.5 py-1 rounded-lg bg-sky-100 text-sky-900 border border-sky-200 text-[11px] font-extrabold shrink-0">
-                      Total Stock: {activeMedicineStockPanel.totalStockQty}
-                    </span>
-                    <span className="px-2 py-1 rounded-lg bg-white text-slate-700 border border-slate-200 text-[11px] font-semibold shrink-0">
-                      {!isWorker && `PTS ${formatCurrency(activeMedicineStockPanel.primaryProd.purchase_price, symbol)} • `}
-                      PTR {formatCurrency(activeMedicineStockPanel.primaryProd.selling_price, symbol)} • MRP {formatCurrency(activeMedicineStockPanel.primaryProd.mrp, symbol)}
-                    </span>
-                    {activeMedicineStockPanel.totalPreviouslyBilledCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setShowStockHistoryTable((prev) => !prev)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-[11px] font-bold cursor-pointer shrink-0"
-                      >
-                        <History className="w-3 h-3" />
-                        <span>
-                          Billed Before: {activeMedicineStockPanel.totalPreviouslyBilledQty} ({activeMedicineStockPanel.totalPreviouslyBilledCount})
+
+                    {/* Explicit Old Batch & New Batch Stock Availability Pills (1-Click Add to Bill!) */}
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      {activeMedicineStockPanel.oldBatches.length > 0 ? (
+                        activeMedicineStockPanel.oldBatches.map((ob) => (
+                          <button
+                            key={ob.id}
+                            type="button"
+                            disabled={Number(ob.stock || 0) <= 0}
+                            onClick={() => addProductBatchToBill(ob)}
+                            title="Click to add this Old Batch to the bill"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 disabled:opacity-55 text-amber-950 border border-amber-300 font-bold transition cursor-pointer"
+                          >
+                            <span className="uppercase text-[10px] font-extrabold text-amber-800">
+                              Old Batch:
+                            </span>
+                            <span className="font-mono">{ob.batch_number}</span>
+                            <span className="text-[10px] font-medium text-amber-800">
+                              (Exp {ob.expiry_date})
+                            </span>
+                            <span className="px-1.5 py-0.2 rounded bg-white text-amber-900 font-extrabold">
+                              Avail: {ob.stock}
+                            </span>
+                          </button>
+                        ))
+                      ) : (
+                        <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 border border-slate-200 font-semibold">
+                          Old Batch: None (0)
                         </span>
-                      </button>
-                    )}
+                      )}
+
+                      {activeMedicineStockPanel.newBatches.map((nb) => (
+                        <button
+                          key={nb.id}
+                          type="button"
+                          disabled={Number(nb.stock || 0) <= 0}
+                          onClick={() => addProductBatchToBill(nb)}
+                          title="Click to add this New Batch to the bill"
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-bold transition cursor-pointer disabled:opacity-55 ${
+                            Number(nb.stock || 0) > 0
+                              ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-950 border-emerald-300'
+                              : 'bg-red-50 text-red-700 border-red-200'
+                          }`}
+                        >
+                          <span className="uppercase text-[10px] font-extrabold">
+                            New Batch:
+                          </span>
+                          <span className="font-mono">{nb.batch_number}</span>
+                          <span className="text-[10px] font-medium opacity-80">
+                            (Exp {nb.expiry_date})
+                          </span>
+                          <span className="px-1.5 py-0.2 rounded bg-white font-extrabold">
+                            {Number(nb.stock || 0) > 0 ? `Avail: ${nb.stock}` : 'Out of Stock (0)'}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 ) : (
                   <div className="flex items-center gap-2 text-xs text-slate-600 flex-1 min-w-0">
                     <Layers className="w-4 h-4 text-sky-600 shrink-0" />
                     <span className="font-bold text-slate-900">Medicine Stock ({products.length} batches):</span>
                     <span className="text-slate-500 truncate">
-                      Type directly in the <strong>Medicine Name</strong> box below to search &amp; view its live Old / New Stock
+                      Type a <strong>Medicine Code</strong> (e.g. BHD3, VPJGM, VESTEL) or <strong>Name</strong> below to see Old &amp; New Batch availability
                     </span>
                   </div>
                 )}
@@ -3004,18 +3071,23 @@ export default function BillingView({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                          {p.sku && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200 font-mono text-[10px] font-extrabold shrink-0">
+                              {p.sku}
+                            </span>
+                          )}
                           <span className="font-extrabold text-slate-900 truncate">{p.name}</span>
                           <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 font-mono text-[10px] font-bold">
                             {p.batch_number}
                           </span>
                           {role === 'OLD' && (
                             <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200 text-[9px] font-extrabold">
-                              OLD STOCK
+                              OLD BATCH
                             </span>
                           )}
                           {role === 'NEW' && sb?.hasMultipleBatches && (
                             <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-200 text-[9px] font-extrabold">
-                              NEW STOCK
+                              NEW BATCH
                             </span>
                           )}
                         </div>
