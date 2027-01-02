@@ -517,6 +517,64 @@ export default function BillingView({
     return out;
   }, [indexedProducts, deferredSearchQuery, selectedCategory]);
 
+  // Old Stock vs New Stock breakdown by normalized medicine name (declared BEFORE activeMedicineStockPanel!)
+  const stockBreakdownByNormName = useMemo(() => {
+    const groups = new Map();
+    for (const p of products) {
+      const key = normalizeMedicineKey(p.name);
+      if (!key) continue;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(p);
+    }
+
+    const result = new Map();
+    const getExpMs = (p) => {
+      const exp = p.expiry_date || '';
+      const ms = exp ? new Date(exp.length === 7 ? `${exp}-28` : exp).getTime() : Number.MAX_SAFE_INTEGER;
+      return isNaN(ms) ? Number.MAX_SAFE_INTEGER : ms;
+    };
+
+    for (const [key, list] of groups.entries()) {
+      const sorted = [...list].sort((a, b) => {
+        const diff = getExpMs(a) - getExpMs(b);
+        if (diff !== 0) return diff;
+        return Number(a.id || 0) - Number(b.id || 0);
+      });
+
+      let oldBatches = [];
+      let newBatches = [];
+      if (sorted.length >= 2) {
+        newBatches = [sorted[sorted.length - 1]];
+        oldBatches = sorted.slice(0, sorted.length - 1);
+      } else {
+        newBatches = sorted;
+        oldBatches = [];
+      }
+
+      const oldStockQty = oldBatches.reduce((s, p) => s + Math.max(0, Number(p.stock || 0)), 0);
+      const newStockQty = newBatches.reduce((s, p) => s + Math.max(0, Number(p.stock || 0)), 0);
+      const batchRoleById = new Map();
+      oldBatches.forEach((p) => batchRoleById.set(Number(p.id), 'OLD'));
+      newBatches.forEach((p) => batchRoleById.set(Number(p.id), oldBatches.length > 0 ? 'NEW' : 'SINGLE'));
+
+      const firstInStockOld = oldBatches.find((p) => Number(p.stock || 0) > 0) || null;
+      const firstInStockNew = newBatches.find((p) => Number(p.stock || 0) > 0) || null;
+
+      result.set(key, {
+        oldBatches,
+        newBatches,
+        oldStockQty,
+        newStockQty,
+        totalStockQty: oldStockQty + newStockQty,
+        batchRoleById,
+        firstInStockOld,
+        firstInStockNew,
+        hasMultipleBatches: sorted.length >= 2,
+      });
+    }
+    return result;
+  }, [products]);
+
   // Inline autocomplete matches when typing directly inside the MEDICINE NAME column (matches Code or Name!)
   const inlineMedMatches = useMemo(() => {
     const q = (activeMedPicker?.query || '').trim().toLowerCase();
@@ -678,64 +736,6 @@ export default function BillingView({
 
   // Out-of-stock alternate batch suggestion
   const [altBatchSuggestion, setAltBatchSuggestion] = useState(null);
-
-  // Old Stock vs New Stock breakdown by normalized medicine name (so every bill row shows Old Stock & New Stock live!)
-  const stockBreakdownByNormName = useMemo(() => {
-    const groups = new Map();
-    for (const p of products) {
-      const key = normalizeMedicineKey(p.name);
-      if (!key) continue;
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(p);
-    }
-
-    const result = new Map();
-    const getExpMs = (p) => {
-      const exp = p.expiry_date || '';
-      const ms = exp ? new Date(exp.length === 7 ? `${exp}-28` : exp).getTime() : Number.MAX_SAFE_INTEGER;
-      return isNaN(ms) ? Number.MAX_SAFE_INTEGER : ms;
-    };
-
-    for (const [key, list] of groups.entries()) {
-      const sorted = [...list].sort((a, b) => {
-        const diff = getExpMs(a) - getExpMs(b);
-        if (diff !== 0) return diff;
-        return Number(a.id || 0) - Number(b.id || 0);
-      });
-
-      let oldBatches = [];
-      let newBatches = [];
-      if (sorted.length >= 2) {
-        newBatches = [sorted[sorted.length - 1]];
-        oldBatches = sorted.slice(0, sorted.length - 1);
-      } else {
-        newBatches = sorted;
-        oldBatches = [];
-      }
-
-      const oldStockQty = oldBatches.reduce((s, p) => s + Math.max(0, Number(p.stock || 0)), 0);
-      const newStockQty = newBatches.reduce((s, p) => s + Math.max(0, Number(p.stock || 0)), 0);
-      const batchRoleById = new Map();
-      oldBatches.forEach((p) => batchRoleById.set(Number(p.id), 'OLD'));
-      newBatches.forEach((p) => batchRoleById.set(Number(p.id), oldBatches.length > 0 ? 'NEW' : 'SINGLE'));
-
-      const firstInStockOld = oldBatches.find((p) => Number(p.stock || 0) > 0) || null;
-      const firstInStockNew = newBatches.find((p) => Number(p.stock || 0) > 0) || null;
-
-      result.set(key, {
-        oldBatches,
-        newBatches,
-        oldStockQty,
-        newStockQty,
-        totalStockQty: oldStockQty + newStockQty,
-        batchRoleById,
-        firstInStockOld,
-        firstInStockNew,
-        hasMultipleBatches: sorted.length >= 2,
-      });
-    }
-    return result;
-  }, [products]);
 
   const switchCartRowBatch = (rowUid, targetBatch) => {
     if (!targetBatch) return;
